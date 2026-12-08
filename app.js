@@ -50,6 +50,7 @@
       dueMsg: null,           // P9: { level: "error"|"warning", text } under the typed due date
       rejecting: null,        // field id whose inline rejection reason box is open (R14)
       drafts: {},             // unsent rejection reasons per field id (kept when another box opens)
+      draftMeta: {},          // stage 3: per field id { ai, chip, generated } for an AI-drafted reason
       merge: null,            // Clip 2: { checked: Set } once the profile was merged into another one
       submit: null,           // Clip 5: { kind: "approved"|"resubmitted", phase: "sending"|"failed" }
       simFail: 0,             // Clip 5 (Simulate): how many submit attempts fail before one goes through
@@ -351,7 +352,7 @@
     ];
   }
   const draftData = () => ({ fields: state.fields.map((f) => ({ id: f.id, value: f.value, status: f.status })), comments: state.comments,
-    extra: state.extra, newAttrs: state.newAttrs, drafts: state.drafts, seq: state.seq });
+    extra: state.extra, newAttrs: state.newAttrs, drafts: state.drafts, draftMeta: state.draftMeta, seq: state.seq });
   const draftWhen = (d) => {
     const t = new Date(d), today = new Date(); const y = new Date(today); y.setDate(today.getDate() - 1);
     const time = t.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
@@ -396,7 +397,7 @@
   addEventListener("pagehide", flushDraft);
   function loadDraft(d) {
     d.fields.forEach((s) => { const f = field(s.id); if (f) { f.value = s.value; f.status = s.status; recheck(f, { immediate: true }); } });
-    Object.assign(state, { comments: d.comments || [], extra: d.extra || [], newAttrs: d.newAttrs || [], drafts: d.drafts || {}, seq: d.seq || 0 });
+    Object.assign(state, { comments: d.comments || [], extra: d.extra || [], newAttrs: d.newAttrs || [], drafts: d.drafts || {}, draftMeta: d.draftMeta || {}, seq: d.seq || 0 });
     state.draft = { savedAt: d.savedAt, sig: JSON.stringify(draftData()), status: "saved" };
   }
   function draftBannerHTML() {
@@ -794,14 +795,61 @@
      so the value and its signal stay in view. A reason is required; Ctrl/Cmd+Enter submits, Esc cancels.
      Only one box is open at a time; an unsent reason is kept as a draft when another row's box opens. */
   const MOD_KEY = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl";
+  // ---------- Stage 3, Draft: the AI drafts the rejection reason from the evidence on screen ----------
+  // v1 is a sentence template: what's wrong + the evidence, then what to do. It uses only the field's
+  // value and its signal reasons or validation message, never anything else. No evidence, no draft.
+  const CHIPS = [["conflict", "Conflicts with a source"], ["format", "Wrong format"], ["document", "Needs a document"]];
+  function evidenceOf(f) {
+    const bad = f.change !== "deleted" ? check(f, f.value) : null;
+    if (bad && bad.level === "error") return { kind: "format", text: bad.text };
+    if (f.confidence === "review") return { kind: "conflict", text: (f.reasons.find((r) => r.kind === "against") || f.reasons[0]).text };
+    if (f.confidence === "nosignal") return { kind: "document", text: f.reasons[0].text, regulated: f.reasons.some((r) => /regulated/i.test(r.text)) };
+    return null; // High confidence: nothing against the change, so the AI doesn't draft
+  }
+  const lc = (t) => t.charAt(0).toLowerCase() + t.slice(1);
+  function draftReason(f, chip) {
+    const ev = evidenceOf(f), val = f.value == null ? null : f.value;
+    let what;
+    if (!ev) what = `${f.label}:`; // reviewer's own pick on a High confidence field: no evidence sentence
+    else if (ev.kind === "format") what = `${f.label}: ${val} doesn't pass validation. ${ev.text.replace(/\.?$/, ".")}`;
+    else if (ev.kind === "conflict" && f.registry && /^Registry lists/.test(ev.text)) what = `${f.label}: ${val} doesn't match the registry, which lists ${f.registry}.`;
+    else if (ev.kind === "conflict") what = `${f.label}: ${val ?? "the change"} ${/^(doesn|does|is|has|conflicts|matches)/i.test(ev.text) ? lc(ev.text) : `needs a check (${lc(ev.text)})`}.`;
+    else what = f.change === "deleted"
+      ? `${f.label}: no external source can confirm removing this ${ev.regulated ? "regulated " : ""}value.`
+      : `${f.label}: no source can confirm ${val}.`;
+    const c = chip || (ev && ev.kind);
+    const todo = c === "conflict" ? (f.registry ? "Please use the registry's value, or attach a document that confirms yours." : "Please update the value or attach a document that confirms it.")
+      : c === "format" ? "Please correct the format and resubmit."
+      : c === "document" ? (f.change === "deleted" ? "Please attach a document that supports the change." : "Please attach a document that confirms this value.")
+      : "";
+    return [what, todo].filter(Boolean).join(" ");
+  }
+  function startReason(f) {
+    if (state.drafts[f.id]) return; // keep what the reviewer already has
+    const ev = evidenceOf(f);
+    if (!ev) { state.draftMeta[f.id] = { ai: false, chip: null }; return; }
+    const text = draftReason(f, null);
+    state.drafts[f.id] = text;
+    state.draftMeta[f.id] = { ai: true, chip: ev.kind, generated: text };
+  }
   function reasonHTML(f) {
     if (state.rejecting !== f.id || state.resolved || f.status === "rejected") return "";
     const v = state.drafts[f.id] || "";
+    const m = state.draftMeta[f.id] || {};
+    const ai = m.ai && v === m.generated, edited = m.ai && v !== m.generated && v.trim();
     return `<div class="reason" id="reason-${f.id}">
-        <label class="reason__label" for="reason-input-${f.id}">Why are you rejecting ${esc(f.label)}?</label>
+        <div class="reason__top">
+          <label class="reason__label" for="reason-input-${f.id}">Why are you rejecting ${esc(f.label)}?</label>
+          ${ai ? `<span class="reason__tag">${icon("ai", 12)}AI draft</span>` : edited ? `<span class="reason__tag reason__tag--edited">Edited</span>` : ""}
+        </div>
+        <div class="reason__tools">
+          <div class="reason__chips" role="group" aria-label="Reason type">${CHIPS.map(([k, t]) => `<button type="button" class="chip" data-action="reason-chip" data-chip="${k}" aria-pressed="${m.chip === k}">${t}</button>`).join("")}</div>
+          ${evidenceOf(f) ? `<button type="button" class="link-btn reason__regen" data-action="reason-regen">Regenerate</button>` : ""}
+          <button type="button" class="link-btn" data-action="reason-clear" ${v ? "" : "disabled"}>Clear</button>
+        </div>
         <textarea class="reason__input" id="reason-input-${f.id}" data-reason="${f.id}" rows="2" maxlength="1000" aria-required="true" aria-describedby="reason-hint-${f.id}">${esc(v)}</textarea>
         <div class="reason__foot">
-          <p class="reason__hint" id="reason-hint-${f.id}">The requester sees this next to the field. ${MOD_KEY}+Enter rejects, Esc cancels.</p>
+          <p class="reason__hint" id="reason-hint-${f.id}">${ai ? "Drafted from the evidence above. Check it before you send. " : ""}The requester sees this next to the field. ${MOD_KEY}+Enter rejects, Esc cancels.</p>
           <p class="reason__count" ${v.length >= 900 ? "" : "hidden"}>${v.length} / 1,000</p>
           <button type="button" class="text-btn" data-action="reason-cancel">Cancel</button>
           <button type="button" class="text-btn text-btn--danger" data-action="reason-submit" ${v.trim() ? "" : "disabled"}>Reject field</button>
@@ -810,6 +858,7 @@
   }
   function openReason(id) {
     state.rejecting = id;
+    startReason(field(id));
     renderReview();
     const ta = $(`#reason-input-${id}`);
     scrollWithin($("#review-main"), ta.closest(".erow"));
@@ -817,7 +866,7 @@
     ta.setSelectionRange(ta.value.length, ta.value.length);
   }
   function cancelReason(id) {
-    delete state.drafts[id];
+    delete state.drafts[id]; delete state.draftMeta[id];
     state.rejecting = null;
     renderReview();
     review.querySelector(`.erow[data-id="${id}"] [data-action="reject-field"]`)?.focus();
@@ -826,9 +875,11 @@
   function submitReason(id) {
     const text = (state.drafts[id] || "").trim();
     if (!text) return;
-    delete state.drafts[id];
+    const m = state.draftMeta[id] || {};
+    delete state.drafts[id]; delete state.draftMeta[id];
     state.rejecting = null;
-    state.pending = { kind: "field", id };
+    // history records where the reason came from: sent as drafted, edited, or written by the reviewer
+    state.pending = { kind: "field", id, origin: m.ai ? (text === m.generated.trim() ? "ai" : "ai-edited") : "reviewer" };
     applyComment(text);
   }
   /* DS Field + DS Menu as a select-only combobox. Values already used by another row of the
@@ -1052,6 +1103,8 @@ ${tallyHTML()}
     renderRail();
     trackDraft(); paintDraftStatus();
   }
+  const originHTML = (c) => c.origin === "ai" ? `<p class="cmt__origin">${icon("ai", 12)}AI draft · sent as is</p>`
+    : c.origin === "ai-edited" ? `<p class="cmt__origin">${icon("ai", 12)}AI draft · edited by the reviewer</p>` : "";
   function renderRail() {
     $("#rail-title").textContent = `Comments (${state.comments.length})`;
     $("#rail-list").innerHTML = state.comments.map((c) => {
@@ -1067,7 +1120,7 @@ ${tallyHTML()}
             <p class="cmt__who">${esc(user.reviewer)}</p>
             <p class="cmt__when">${esc(c.at)}</p>
             ${link}
-            <p class="cmt__text">${esc(c.text)}</p>
+            <p class="cmt__text">${esc(c.text)}</p>${originHTML(c)}
           </div>
         </li>`;
     }).join("");
@@ -1120,7 +1173,7 @@ ${tallyHTML()}
   function ownHistory() {
     const r = state.resolved, me = user.reviewer;
     const decided = { id: "s2", label: OUTCOME[r.kind], by: me, role: "Reviewer", at: r.at };
-    const cm = state.comments.map((c) => ({ id: `o${c.id}`, stage: "s2", field: c.fieldId, by: me, at: c.at, kind: c.kind === "rejection" || c.kind === "request" ? "rejection" : "note", text: c.text }));
+    const cm = state.comments.map((c) => ({ id: `o${c.id}`, stage: "s2", field: c.fieldId, by: me, at: c.at, kind: c.kind === "rejection" || c.kind === "request" ? "rejection" : "note", text: c.text, origin: c.origin }));
     const fields = state.fields.map((f) => {
       const ids = cm.filter((c) => c.field === f.id).map((c) => c.id);
       const rejected = f.status === "rejected";
@@ -1239,7 +1292,7 @@ ${tallyHTML()}
             <p class="cmt__when">${esc(c.at)}</p>
             ${f ? `<button type="button" class="cmt__field cmt__field--hist" data-action="hist-goto" data-field="${f.id}" data-stage="${c.stage}">Round ${n} · ${esc(f.label)}</button>`
                 : `<p class="cmt__field cmt__field--hist">Round ${n} · ${esc(st.label)}</p>`}
-            <p class="cmt__text">${esc(c.text)}</p>
+            <p class="cmt__text">${esc(c.text)}</p>${originHTML(c)}
           </div>
         </li>`;
     }).join("");
@@ -1289,7 +1342,7 @@ ${tallyHTML()}
             <p class="cmt__who">${esc(c.by)} <span class="cmt__role">${st.role}</span></p>
             <p class="cmt__when">${esc(c.at)}</p>
             <p class="cmt__field">${f ? `Rejected · ${esc(f.label)}` : "Rejected the request"}</p>
-            <p class="cmt__text">${esc(c.text)}</p>
+            <p class="cmt__text">${esc(c.text)}</p>${originHTML(c)}
           </div>
         </li>`;
     }).join("");
@@ -1336,7 +1389,7 @@ ${tallyHTML()}
     if (p.kind === "field") {
       const f = field(p.id);
       f.status = "rejected";
-      state.comments.push({ id: ++state.seq, fieldId: f.id, kind: "rejection", text, at: now() });
+      state.comments.push({ id: ++state.seq, fieldId: f.id, kind: "rejection", text, at: now(), origin: p.origin || "reviewer" });
       renderReview();
       const row = review.querySelector(`.erow[data-id="${f.id}"]`);
       const card = $(`#cmt-${state.seq}`);
@@ -2326,6 +2379,22 @@ ${tallyHTML()}
       case "reject-field": openReason(id); break;
       case "reason-cancel": cancelReason(id); break;
       case "reason-submit": submitReason(id); break;
+      case "reason-chip": case "reason-regen": case "reason-clear": {
+        const act = btn.dataset.action, f = field(state.rejecting); if (!f) break;
+        const m = state.draftMeta[f.id] || (state.draftMeta[f.id] = { ai: false, chip: null });
+        if (act === "reason-clear") { state.drafts[f.id] = ""; m.ai = false; m.chip = null; }
+        else {
+          if (act === "reason-chip") m.chip = btn.dataset.chip;
+          const text = draftReason(f, m.chip);
+          state.drafts[f.id] = text;
+          // A draft built on evidence is the AI's; a chip on a High confidence field is the reviewer's own pick
+          m.ai = !!evidenceOf(f); m.generated = text;
+        }
+        renderReview();
+        const ta = $(`#reason-input-${f.id}`); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+        announce(act === "reason-clear" ? "Reason cleared." : `${m.ai ? "AI draft" : "Reason"} updated: ${state.drafts[f.id]}`);
+        break;
+      }
       case "unreject": askUnreject(id); break;
       case "add-value": {
         const f = field(id);
@@ -2511,6 +2580,13 @@ ${tallyHTML()}
     const box = ta.closest(".reason"), n = ta.value.length;
     state.drafts[ta.dataset.reason] = ta.value;
     box.querySelector('[data-action="reason-submit"]').disabled = !ta.value.trim();
+    box.querySelector('[data-action="reason-clear"]').disabled = !ta.value;
+    const m = state.draftMeta[ta.dataset.reason], top = box.querySelector(".reason__top");
+    if (m && m.ai) {
+      top.querySelector(".reason__tag")?.remove();
+      if (ta.value === m.generated) top.insertAdjacentHTML("beforeend", `<span class="reason__tag">${icon("ai", 12)}AI draft</span>`);
+      else if (ta.value.trim()) top.insertAdjacentHTML("beforeend", `<span class="reason__tag reason__tag--edited">Edited</span>`);
+    }
     const c = box.querySelector(".reason__count"); c.hidden = n < 900; c.textContent = `${n} / 1,000`;
   });
   review.addEventListener("keydown", (e) => {

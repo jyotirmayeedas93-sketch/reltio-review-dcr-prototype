@@ -124,7 +124,7 @@ Section B is now organised by the autonomy ladder: Inform → Suggest → Draft 
 
 | Check | Result |
 | --- | --- |
-| `build-log/t_stage12.py`: summary wording; Next flagged field count, 1 of 2 / 2 of 2 / wrap, focus, pulse, list order, drops rejected and High fields, hidden when none and in Iteration 1; confirm names the field and reason, ignores No signal, default focus on Go to, Go to approves nothing and focuses the row, Esc returns to Approve, no confirm when the flagged field is rejected or turned High, from the Inbox panel Go to opens the review | 25 checks, all pass |
+| `build-log/t_stage12.py`: summary wording; Next flagged field count, 1 of 2 / 2 of 2 / wrap, focus, pulse, list order, drops rejected and High fields, hidden when none and in Iteration 1; confirm names the field and reason, ignores No signal, default focus on Go to, Go to approves nothing and focuses the row, Esc returns to Approve, no confirm when the flagged field is rejected or turned High, from the Inbox panel Go to opens the review | 26 checks, all pass |
 | `t_sectionb.py` and `t_smoke.py` re-run (updated for the confirm) | All pass |
 | Console errors | None |
 
@@ -138,3 +138,62 @@ Section B is now organised by the autonomy ladder: Inform → Suggest → Draft 
 
 - Stage 3: AI-drafted rejection comment.
 - Clips for stages 1 and 2 not recorded yet.
+
+---
+
+## Entry 3 · 8 Dec 2026 · Stage 3, Draft: AI-drafted rejection reason
+
+### What was built
+
+| Part | What changed | Files |
+| --- | --- | --- |
+| Draft from evidence | Reject on a field with evidence (Needs review, No signal, or failed validation) opens the inline reason box (R14) pre-filled with a v1 sentence template: what's wrong + the evidence, then what to do. Labelled "✦ AI draft" | `app.js`, `styles.css` |
+| No evidence, no draft | Reject on a High confidence field: empty box, no AI label, no Regenerate. A chip there inserts only the reviewer's own pick ("Phone: Please correct the format and resubmit."), not labelled AI | `app.js` |
+| Chips | Conflicts with a source · Wrong format · Needs a document. The chip matching the evidence is pre-selected; picking another rewrites the "what to do" sentence and keeps the evidence sentence | `app.js`, `styles.css` |
+| Regenerate / Clear / Edited | Regenerate rebuilds the draft; Clear empties it (the comment is still required, so Reject field disables); typing swaps "AI draft" for "Edited", and typing it back to the draft restores "AI draft" | `app.js` |
+| Where it came from | Each rejection comment records its origin. The comment card and View DCR show "✦ AI draft · sent as is" or "✦ AI draft · edited by the reviewer"; the reviewer's own reasons carry no mark | `app.js`, `styles.css` |
+
+Drafts produced by the demo data:
+- Company Type (Needs review): "Company Type: Green Corporation doesn't match the registry, which lists Public Limited Company (PLC). Please use the registry's value, or attach a document that confirms yours."
+- Tax ID removed (No signal, regulated): "Tax ID: no external source can confirm removing this regulated value. Please attach a document that supports the change."
+
+### Your prompts (verbatim)
+
+| Type | Your words | What it changed |
+| --- | --- | --- |
+| TELL | "you haven't shown those parts where um, where the rejection case, like the AI will write something itself" | The drafted reason came back from "optional" into section B |
+| TELL | "for the AI drafted rejected rejection comment, is this something that the competitors are doing right now? That also we need to see." | Competitor check before building (see Decisions) |
+| TELL | "Requester fix is something I'm not sure of doing it now. Mostly we are solving for the reviewer, right?" | Draft stage limited to the reviewer's comment |
+
+### Agent got it wrong
+
+| # | What was wrong | How it was caught | Correction | Result |
+| --- | --- | --- | --- | --- |
+| 1 | The spec had a fourth chip, "Other". It would have done the same as Clear | Me, while building | Dropped; the box is always free text | Three chips |
+| 2 | First pass of the chip handler referenced an undefined variable, so chips would have thrown an error | Me, reading the code before the first browser run | Fixed before any test | — |
+
+### Decisions
+
+- **The draft is only as strong as its evidence.** Needs review → "doesn't match…", No signal → "no source can confirm…", failed validation → the validation message. High confidence → no draft.
+- **A chip on a High confidence field is the reviewer's choice, not AI output,** so it isn't labelled AI and history records it as the reviewer's.
+- **"Edited" replaces "AI draft"** as soon as the text differs, so the requester never sees AI wording presented as untouched when it isn't, and the reviewer sees what they changed.
+- **Origin is kept on the comment,** not just in the UI, so View DCR shows it later and the plan's measure (drafts sent as is / edited / cleared) can be counted.
+- **Competitors:** Oracle HCM drafts approval comments with AI and saves only when the user presses Save; Jira Service Management drafts replies and gives none without similar requests; GitHub Copilot code review anchors comments to lines and supplements human review; ServiceNow's approvals agent requires a rejection comment but doesn't draft it; Informatica MDM makes the reviewer type the explanation. Established in enterprise tools, missing in MDM.
+
+### Checks
+
+| Check | Result |
+| --- | --- |
+| `build-log/t_stage3.py`: draft text and label, chip pre-selected, focus, chip rewrites the action, Edited, Regenerate, Clear disables Reject field, sent-as-is / edited marks on the card, No signal draft, High confidence has no draft / label / Regenerate, chip on High isn't AI, Esc cancels, View DCR keeps origins, keyboard reach and Ctrl+Enter | 26 checks, all pass |
+| `t_sectionb.py`, `t_smoke.py`, `t_stage12.py` re-run | All pass |
+| Contrast of the AI tag, chips, Regenerate/Clear, hint, origin line, Next flagged field | All ≥ 4.5:1 |
+| Console errors | None |
+
+### Rules learned
+
+- **No evidence, no AI text.** A draft must point at something the reviewer can see.
+- **Label AI wording until a person changes it, then say so.**
+
+### Still open
+
+- Clips for stage 3 not recorded yet.

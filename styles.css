@@ -1078,3 +1078,19 @@ button.panel-tab:focus-visible { outline: var(--tab-focus-ring-width) solid var(
 .ai-summary__pos { color: var(--text-body); font-weight: normal; }
 .conf.is-pulse { animation: mflag-pulse 1.6s ease-out; }
 @media (prefers-reduced-motion: reduce) { .conf.is-pulse { animation: none; box-shadow: 0 0 0 2px var(--a11y-orange); } }
+/* Stage 3: AI-drafted rejection reason. The AI mark uses the brand purple (AI elsewhere in the
+   product), chips are neutral until picked, and "Edited" replaces the AI mark once the reviewer changes it. */
+.reason__top { display: flex; align-items: center; gap: var(--scale-200); margin-bottom: var(--scale-100); }
+.reason__top .reason__label { margin-bottom: 0; }
+.reason__tag { display: inline-flex; align-items: center; gap: var(--scale-50); padding: 1px var(--scale-150, 6px); border-radius: var(--radius-sm); background: var(--color-purple-50); color: var(--color-purple-700); font: var(--fig-type-10-medium); }
+.reason__tag .ico path { fill: currentColor; }
+.reason__tag--edited { background: var(--surface-disabled); color: var(--text-body); }
+.reason__tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--scale-100) var(--scale-300); margin-bottom: var(--scale-200); }
+.reason__chips { display: flex; flex-wrap: wrap; gap: var(--scale-100); flex: 1; }
+.chip { height: 24px; padding: 0 var(--scale-200); border: var(--border-width-sm) solid var(--border-default); border-radius: 12px; background: var(--surface-default); color: var(--text-body); font: var(--typography-body-xsm); cursor: pointer; }
+.chip[aria-pressed="true"] { border-color: var(--color-purple-600); background: var(--color-purple-50); color: var(--color-purple-700); }
+.chip:focus-visible, .reason__tools .link-btn:focus-visible { outline: 2px solid var(--field-focus-ring-color); outline-offset: 1px; }
+.reason__tools .link-btn { font: var(--typography-body-xsm); }
+.reason__tools .link-btn:disabled { color: var(--app-muted-text); text-decoration: none; cursor: default; }
+.cmt__origin { display: flex; align-items: center; gap: var(--scale-50); margin-top: var(--scale-100); font: var(--fig-type-10-medium); color: var(--color-purple-700); }
+.cmt__origin .ico path { fill: currentColor; }
