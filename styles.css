@@ -143,12 +143,12 @@ p, h2, h3, ol, ul, dl, dd { margin: 0; }
 .tag--edited { background: var(--surface-information); color: var(--text-information); }
 .tag--updated { background: var(--fig-updated-bg); color: var(--fig-updated-text); }
 
-/* AI confidence chip (Figma: Confidence - Needs Review / High confidence / Not Validated) */
+/* AI confidence chip (Figma: Confidence - Needs Review / High confidence / Not Validated; renamed No signal in section B) */
 .conf { display: inline-flex; align-items: center; gap: var(--scale-100); padding: 2.5px var(--scale-200); font: var(--fig-type-10-medium); white-space: nowrap; }
 .conf .ico--ai path { fill: currentColor; }
 .conf--review { background: var(--surface-warning); color: var(--a11y-orange); }
 .conf--high { background: var(--surface-success); color: var(--a11y-green); }
-.conf--notvalidated { background: var(--surface-disabled); color: var(--app-muted-text); }
+.conf--nosignal { background: var(--surface-disabled); color: var(--app-muted-text); }
 .conf__info { display: inline-flex; padding: 0; margin: -3px 0; border: 0; background: none; color: var(--icon-default); cursor: pointer; border-radius: var(--radius-round); position: relative; }
 .conf__info::after { content: ""; position: absolute; inset: -3px; }
 
@@ -158,10 +158,28 @@ p, h2, h3, ol, ul, dl, dd { margin: 0; }
 .why__bar { width: var(--border-width-md); flex: none; align-self: stretch; }
 .why--review { color: var(--a11y-orange); }
 .why--review .why__bar { background: var(--a11y-orange); }
-.why--notvalidated { color: var(--app-muted-text); }
-.why--notvalidated .why__bar { background: var(--icon-disabled); }
+.why--nosignal { color: var(--app-muted-text); }
+.why--nosignal .why__bar { background: var(--icon-disabled); }
 .why--high { color: var(--a11y-green); }
 .why--high .why__bar { background: var(--a11y-green); }
+/* Section B: reasons name their evidence; an icon (not colour) says for or against */
+.why__list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--scale-50) var(--scale-400); }
+.why__r { display: inline-flex; align-items: flex-start; gap: var(--scale-100); }
+.why__r .ico { flex: none; margin-top: 1px; }
+.why__r .ico path { fill: currentColor; }
+/* B.5: the signal is checked again after an edit */
+.conf--checking { background: var(--surface-disabled); color: var(--text-body); }
+.conf--checking .spinner { width: 10px; height: 10px; border-width: 1.5px; }
+/* B.2 Iteration 1: score-style signal (number + colour, no reasons). Demo numbers. */
+.conf--score { min-width: 52px; justify-content: center; font-variant-numeric: tabular-nums; }
+.conf--score-hi { background: var(--surface-success); color: var(--a11y-green); }
+.conf--score-mid { background: var(--surface-warning); color: var(--a11y-orange); }
+.conf--score-low { background: var(--surface-error); color: var(--a11y-red); }
+.conf--score-none { background: var(--surface-disabled); color: var(--app-muted-text); }
+/* B.5: a change applied against a Needs review signal is recorded in View DCR */
+.hrow__note { display: flex; align-items: center; gap: var(--scale-100); margin: var(--scale-100) 0 0; font: var(--fig-type-11-5-regular); color: var(--a11y-orange); }
+.hrow__note .ico path { fill: currentColor; }
+.hist__signal { margin: var(--scale-50) 0 0; font: var(--fig-type-11-5-regular); color: var(--text-body); }
 
 /* ---------- Header ---------- */
 .app-header {
@@ -301,7 +319,7 @@ p, h2, h3, ol, ul, dl, dd { margin: 0; }
 .val-new { color: var(--text-body); }
 .val-arrow { font: var(--fig-type-12-regular); color: var(--text-body); }
 .chg .why { font: var(--typography-body-xsm); }
-.chg .why--notvalidated { font: var(--fig-type-11-5-regular); }
+.chg .why--nosignal { font: var(--fig-type-11-5-regular); }
 .chg--rejected { background: var(--surface-error); }
 .chg--rejected .val-new { text-decoration: line-through; }
 
@@ -1049,3 +1067,14 @@ button.panel-tab:focus-visible { outline: var(--tab-focus-ring-width) solid var(
 .load-progress--failed { padding: var(--scale-200) var(--scale-300); border-radius: var(--radius-md); background: var(--surface-error); }
 .load-progress--failed span { flex: 1; }
 .load-progress--failed strong { font: var(--typography-body-sm-semibold); color: var(--a11y-red); }
+
+/* Stage 1: the fields that still need review, named in the confirm */
+.confirm-dlg__list { margin: calc(-1 * var(--scale-200)) var(--scale-400) var(--scale-400); padding: var(--scale-200) var(--scale-300); list-style: none; background: var(--surface-warning); border-radius: var(--radius-sm, 4px); font: var(--typography-body-sm); color: var(--text-body); }
+.confirm-dlg__list li + li { margin-top: var(--scale-100); }
+/* Stage 2: Next flagged field sits in the summary line */
+/* a neutral helper (like Add attribute), never the red outline Reject style */
+.ai-summary__next { margin-left: var(--scale-300); padding: 2px var(--scale-100); border: 0; border-radius: var(--radius-sm); background: none; cursor: pointer; font: var(--fig-type-13-medium); color: var(--app-action-text); }
+.ai-summary__next:hover { text-decoration: underline; text-underline-offset: 2px; }
+.ai-summary__pos { color: var(--text-body); font-weight: normal; }
+.conf.is-pulse { animation: mflag-pulse 1.6s ease-out; }
+@media (prefers-reduced-motion: reduce) { .conf.is-pulse { animation: none; box-shadow: 0 0 0 2px var(--a11y-orange); } }

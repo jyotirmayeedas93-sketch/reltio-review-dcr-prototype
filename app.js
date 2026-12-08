@@ -22,7 +22,7 @@
   // ---------- State ----------
   function freshState() {
     return {
-      fields: SEED.map((f) => ({ ...f, value: f.proposed, status: "pending", whyOpen: false })),
+      fields: SEED.map((f) => withSeed({ ...f, value: f.proposed, status: "pending", whyOpen: false })),
       comments: [],           // { id, fieldId|null, kind: "rejection"|"note"|"request", text, at }
       extra: [],              // values the REVIEWER adds with "+": { id, of: fieldId, value }
       touched: new Set(),     // row ids whose value was committed (show "incomplete" errors only after that)
@@ -60,13 +60,22 @@
     };
   }
   let state = freshState();
+  // Section B: the signal a field arrived with, so reverting an edit restores it exactly
+  function withSeed(f) {
+    f.reasons = f.reasons || [{ kind: f.confidence === "review" ? "against" : f.confidence === "high" ? "for" : "note", text: f.reasoning }];
+    f.seed = { confidence: f.confidence, reasons: f.reasons, score: f.score ?? null };
+    f.checking = false;
+    return f;
+  }
+  // Compare options (B.2): "label" = Iteration 2, label + why (the pick); "score" = Iteration 1, percentage + colour
+  let display = "label";
 
   // Requester's change types. "Updated" is the reviewer's own change (value differs from the proposal).
   const CHANGE_LABEL = { added: "Added", edited: "Edited", deleted: "Deleted" };
   const CONF = {
     review: { label: "Needs review" },
-    high: { label: "High Confidence" },
-    notvalidated: { label: "Not Validated" },
+    high: { label: "High confidence" },
+    nosignal: { label: "No signal" },
   };
   const PRIORITY = { High: "error", Medium: "progress", Low: "success" };
   const slug = (s) => s.toLowerCase().replace(/\s+/g, "-");
@@ -120,13 +129,14 @@
     return t;
   }
   function confCounts() {
-    const c = { high: 0, review: 0, notvalidated: 0 };
+    const c = { high: 0, review: 0, nosignal: 0 };
     state.fields.forEach((f) => c[f.confidence]++);
     return c;
   }
   function summaryText() {
+    if (display === "score") return "Confidence scores · demo numbers";
     const c = confCounts();
-    return `${c.high} clear · ${c.review} needs review · ${c.notvalidated} no signal`;
+    return `${c.high} high confidence · ${c.review} needs review · ${c.nosignal} no signal`;
   }
   // ---------- Clip 2: profile merged while the request waited ----------
   // Every row is checked again against the merged profile: unaffected rows keep their decisions,
@@ -198,12 +208,14 @@
     for (let k = 1; k <= 40; k++) attrs.forEach(([key, name, oldV, newV, why]) => {
       const i = rows.length;
       const change = i % 23 === 7 ? "deleted" : i % 9 === 4 ? "added" : "edited";
-      const confidence = REVIEW.includes(i) ? "review" : NOSIG.includes(i) ? "notvalidated" : "high";
+      const confidence = REVIEW.includes(i) ? "review" : NOSIG.includes(i) ? "nosignal" : "high";
       rows.push({ id: `L${k}-${key}`, label: `Location ${String(k).padStart(2, "0")} · ${name}`, change,
         original: change === "added" ? null : oldV(k), proposed: change === "deleted" ? null : newV(k), confidence,
-        reasoning: confidence === "review" ? "Doesn't match the other values for this location. Confirm with the requester before approving."
-          : confidence === "notvalidated" ? "No external source available to check this value." : why,
+        reasons: confidence === "review" ? [{ kind: "against", text: "Doesn't match the other values for this location" }]
+          : confidence === "nosignal" ? [{ kind: "note", text: "No external source to check this value" }] : [{ kind: "for", text: why.replace(/\.$/, "") }],
+        score: confidence === "review" ? 40 + (i % 20) : confidence === "nosignal" ? null : 80 + (i % 18),
         value: change === "deleted" ? null : newV(k), status: "pending", whyOpen: false });
+      withSeed(rows[rows.length - 1]);
     });
     return rows;
   }
@@ -274,7 +286,7 @@
   function finishSignals() {
     const L = state.loading; L.signals = true; L.slow = false; paintLoading();
     const c = confCounts();
-    announce(`${L.total} changes loaded. ${c.review} need review, ${c.notvalidated} with no signal.`);
+    announce(`${L.total} changes loaded. ${c.review} need review, ${c.nosignal} with no signal.`);
   }
   function retryLoad() {
     const L = state.loading; L.failed = false; L.failAt = 0; L.slow = false; L.retried = true; paintLoading();
@@ -290,7 +302,26 @@
         <p class="tally tally--deleted">${n("deleted")}<span class="tally__l">Deleted</span></p>
         <p class="tally tally--rejected">${n("rejected")}<span class="tally__l">Rejected</span></p>`;
   }
-  const aiSummaryInner = () => `${icon("ai", 18)}<span>${loadingNow() ? "Checking signals…" : summaryText()}</span><span class="ai-summary__right">Confidence updates as you edit</span>`;
+  // Stage 2, Suggest: "Next flagged field" steps through Needs review and No signal fields in list order.
+  // The list never reorders (D2); the AI only points to where to look.
+  const flaggedFields = () => state.fields.filter((f) => !f.done && f.status !== "rejected" && !f.checking && (f.confidence === "review" || f.confidence === "nosignal"));
+  function nextFlagLabel() {
+    const list = flaggedFields(), i = list.findIndex((f) => f.id === state.flagAt);
+    return `Next flagged field<span class="ai-summary__pos"> · ${i < 0 ? `${list.length} flagged` : `${i + 1} of ${list.length}`}</span>`;
+  }
+  const nextFlagBtn = () => !loadingNow() && display === "label" && !state.resolved && flaggedFields().length
+    ? `<button type="button" class="ai-summary__next" data-action="next-flag">${nextFlagLabel()}</button>` : "";
+  const aiSummaryInner = () => `${icon("ai", 18)}<span>${loadingNow() ? "Checking signals…" : summaryText()}</span>${nextFlagBtn()}<span class="ai-summary__right">Confidence updates as you edit</span>`;
+  function goToFlag(f) {
+    const row = review.querySelector(`.erow[data-id="${f.id}"]`); if (!row) return;
+    state.flagAt = f.id;
+    const b = review.querySelector('[data-action="next-flag"]'); if (b) b.innerHTML = nextFlagLabel();
+    scrollWithin($("#review-main"), row);
+    const chip = row.querySelector(".conf"); if (chip) { chip.classList.remove("is-pulse"); void chip.offsetWidth; chip.classList.add("is-pulse"); }
+    (row.querySelector('.erow__input:not([readonly]), .dd__trigger, [data-action="reject-field"]') || row).focus({ preventScroll: true });
+    const list = flaggedFields(), i = list.indexOf(f);
+    announce(`${f.label}, flagged ${i + 1} of ${list.length}: ${CONF[f.confidence].label}. ${f.reasons.map((r) => r.text).join(". ")}.`);
+  }
   function showActionsNote(btn, msg) {
     const box = btn.closest(".review__actions, .panel__actions") || btn.parentElement;
     box.querySelector(".actions-note")?.remove();
@@ -364,7 +395,7 @@
   const flushDraft = () => { if (saveTimer) { clearTimeout(saveTimer); saveDraft(); } };
   addEventListener("pagehide", flushDraft);
   function loadDraft(d) {
-    d.fields.forEach((s) => { const f = field(s.id); if (f) { f.value = s.value; f.status = s.status; } });
+    d.fields.forEach((s) => { const f = field(s.id); if (f) { f.value = s.value; f.status = s.status; recheck(f, { immediate: true }); } });
     Object.assign(state, { comments: d.comments || [], extra: d.extra || [], newAttrs: d.newAttrs || [], drafts: d.drafts || {}, seq: d.seq || 0 });
     state.draft = { savedAt: d.savedAt, sig: JSON.stringify(draftData()), status: "saved" };
   }
@@ -604,15 +635,55 @@
   }
 
   // ---------- Shared bits ----------
+  const band = (n) => n == null ? "none" : n >= 80 ? "hi" : n >= 50 ? "mid" : "low";
   function confChip(f, withInfo) {
+    if (f.checking) return `<span class="conf conf--checking"><span class="spinner" aria-hidden="true"></span>Checking…</span>`;
+    // Iteration 1: a score-style signal, the way match scores are shown elsewhere. Number + colour, no reasons.
+    if (display === "score") return `<span class="conf conf--score conf--score-${band(f.score)}">${icon("ai", 12)}<span class="sr-only">Confidence score: </span>${f.score == null ? `—<span class="sr-only">no score</span>` : `${f.score}%`}</span>`;
     const info = f.confidence === "high" && withInfo
       ? `<button type="button" class="conf__info" data-action="why" aria-expanded="${f.whyOpen}" aria-controls="${withInfo}-why-${f.id}" aria-label="Why ${CONF.high.label.toLowerCase()} for ${esc(f.label)}">${icon("error_outline", 18)}</button>`
       : "";
     return `<span class="conf conf--${f.confidence}">${icon("ai", 12)}${CONF[f.confidence].label}${info}</span>`;
   }
+  // Iteration 2: 2–3 short reasons, each naming its evidence and marked for or against the change.
+  // Needs review and No signal show them open; High confidence keeps them behind the ⓘ.
+  const REASON = { for: ["done", "Supports"], against: ["error_outline", "Against"], note: ["help_outline", "Note"] };
   function whyHTML(f, prefix) {
+    if (display === "score" || f.checking) return "";
     const open = f.confidence !== "high" || f.whyOpen;
-    return `<p class="why why--${f.confidence}" id="${prefix}-why-${f.id}" ${open ? "" : "hidden"}><span class="why__bar" aria-hidden="true"></span><span><span class="sr-only">Why this signal: </span>${esc(f.reasoning)}</span></p>`;
+    return `<div class="why why--${f.confidence}" id="${prefix}-why-${f.id}" ${open ? "" : "hidden"}><span class="why__bar" aria-hidden="true"></span>
+      <ul class="why__list" aria-label="Why ${esc(CONF[f.confidence].label.toLowerCase())}">${f.reasons.map((r) => `<li class="why__r why__r--${r.kind}">${icon(REASON[r.kind][0], 14)}<span><span class="sr-only">${REASON[r.kind][1]}: </span>${esc(r.text)}</span></li>`).join("")}</ul></div>`;
+  }
+  // ---------- Section B: the signal is checked again when the reviewer edits a value ----------
+  // Scripted for the demo. Back to the requester's value = the original signal. Company Type is checked
+  // against the registry: a match is High, a mismatch is evidence against, so Needs review. A value that
+  // fails validation needs review. Any other new value has no evidence either way, so it's No signal.
+  function signalFor(f) {
+    if (f.value === f.proposed) return f.seed;
+    if (f.registry) return f.value === f.registry
+      ? { confidence: "high", score: 95, reasons: [{ kind: "for", text: "Matches the registry record" }, { kind: "for", text: "Passes validation" }] }
+      : { confidence: "review", score: 48, reasons: [{ kind: "against", text: `Registry lists ${f.registry}` }, { kind: "against", text: `No source confirms ${f.value}` }] };
+    const bad = check(f, f.value);
+    if (bad && bad.level === "error") return { confidence: "review", score: 30, reasons: [{ kind: "against", text: "Doesn't pass validation" }] };
+    return { confidence: "nosignal", score: null, reasons: [{ kind: "note", text: "Changed by you during review" }, { kind: "note", text: "No source to check the new value" }] };
+  }
+  const setSignal = (f, sig) => Object.assign(f, { confidence: sig.confidence, reasons: sig.reasons, score: sig.score });
+  const checkTimers = {};
+  const checkingAny = () => state.fields.find((f) => f.checking);
+  // Runs when an edit is committed (focus leaves the box or a value is picked), never on each keystroke
+  function recheck(f, { immediate = false } = {}) {
+    clearTimeout(checkTimers[f.id]);
+    if (immediate) { f.checking = false; setSignal(f, signalFor(f)); return; }
+    f.checking = true;
+    checkTimers[f.id] = setTimeout(() => {
+      if (!f.checking) return;
+      f.checking = false;
+      setSignal(f, signalFor(f));
+      f.whyOpen = true; // show why it changed, even when it's now High confidence
+      if (review.open && !state.viewing) renderReviewKeepFocus(f.id);
+      if (!panel.hidden) renderPanel();
+      announce(`${f.label} checked again: ${CONF[f.confidence].label}. ${f.reasons.map((r) => r.text).join(". ")}.`);
+    }, 900);
   }
   // "Edited"/"Added"/"Deleted" = what the requester did. "Updated" = the reviewer changed the value here.
   function tagHTML(f) {
@@ -1054,9 +1125,10 @@ ${tallyHTML()}
       const ids = cm.filter((c) => c.field === f.id).map((c) => c.id);
       const rejected = f.status === "rejected";
       const kind = r.kind === "rejected" ? "notapplied" : rejected ? (r.kind === "resubmitted" ? "returned" : "rejected") : f.value !== f.proposed ? "updated" : "approved";
+      const override = (r.overrides || []).includes(f.id) ? (r.warned ? "warned" : true) : false;
       return { id: f.id, label: f.label, change: f.change, original: f.original, final: kind === "notapplied" || rejected ? f.original : f.value,
-        result: kind === "notapplied" ? "notapplied" : rejected ? "returned" : "applied", reviewerUpdated: kind === "updated",
-        steps: [{ stage: "s1", kind: "proposed", value: f.proposed }, { stage: "s2", kind, value: rejected || kind === "notapplied" ? f.proposed : f.value, comments: ids }] };
+        result: kind === "notapplied" ? "notapplied" : rejected ? "returned" : "applied", reviewerUpdated: kind === "updated", override,
+        steps: [{ stage: "s1", kind: "proposed", value: f.proposed }, { stage: "s2", kind, value: rejected || kind === "notapplied" ? f.proposed : f.value, comments: ids, signal: f.signalAtDecision, override }] };
     });
     const added = [
       ...state.extra.filter((x) => x.value).map((x) => ({ id: x.id, label: field(x.of).label, value: x.value, original: null })),
@@ -1106,6 +1178,7 @@ ${tallyHTML()}
           <button type="button" class="hist-toggle" data-action="hist-toggle" aria-expanded="${open}" aria-controls="hist-${f.id}">
             <span class="sr-only">History of ${esc(f.label)}: </span><span>${f.steps.length} ${f.steps.length === 1 ? "step" : "steps"}</span>${icon(open ? "arrow_up_20" : "expand_more_20", 20)}</button>
         </div>
+        ${f.override ? `<p class="hrow__note">${icon("error_outline", 16)}<span>${h.outcome === "approved" ? "Approved" : "Applied"}${f.override === "warned" ? " after warning" : ""} · signal was Needs review</span></p>` : ""}
         <ol class="hist" id="hist-${f.id}" aria-label="${esc(f.label)} history" ${open ? "" : "hidden"}>
           ${f.steps.map((x, si) => { const st = stageOf(h, x.stage), k = STEP[x.kind];
             const prev = si > 0 ? f.steps[si - 1].value : null;
@@ -1117,6 +1190,7 @@ ${tallyHTML()}
               <div class="hist__body">
                 <p class="hist__head"><span class="hist__round">Round ${stageNo(h, x.stage)}</span><span class="hist__action">${k.label}</span><span class="hist__who">${esc(st.by)} · ${st.role}</span><span class="hist__when">${esc(st.at)}</span></p>
                 <p class="hist__value"><span class="sr-only">Value: </span>${val}</p>
+                ${x.signal ? `<p class="hist__signal">Signal at decision: ${CONF[x.signal].label}${x.override ? ` · applied by the reviewer${x.override === "warned" ? " after a warning" : ""}` : ""}</p>` : ""}
               </div>
               ${cmtBtn(x.comments, `in round ${stageNo(h, x.stage)} on ${f.label}`)}
             </li>`; }).join("")}
@@ -1283,10 +1357,12 @@ ${tallyHTML()}
 
   // ---------- Generic confirm (P6 Discard, I4 Delete) ----------
   const xdlg = $("#confirm-dialog");
-  let xResolve = null, xReturn = null;
-  function confirmDialog({ title, text, ok, cancel }) {
+  let xResolve = null, xReturn = null, xLastValue = "";
+  function confirmDialog({ title, text, ok, cancel, list }) {
     $("#confirm-title").textContent = title;
     $("#confirm-desc").textContent = text;
+    $("#confirm-list").innerHTML = (list || []).map((li) => `<li>${li}</li>`).join("");
+    $("#confirm-list").hidden = !(list && list.length);
     $("#confirm-ok").textContent = ok;
     $("#confirm-cancel").textContent = cancel;
     xReturn = document.activeElement;
@@ -1299,6 +1375,7 @@ ${tallyHTML()}
   $("#confirm-form").addEventListener("submit", (e) => { e.preventDefault(); xdlg.close("ok"); });
   xdlg.addEventListener("close", () => {
     const ok = xdlg.returnValue === "ok", done = xResolve, back = xReturn;
+    xLastValue = xdlg.returnValue;
     xResolve = xReturn = null;
     if (!ok && back && document.contains(back)) back.focus();
     if (done) done(ok);
@@ -1344,7 +1421,9 @@ ${tallyHTML()}
     const t = tally();
     const added = state.extra.filter((x) => x.value).length + state.newAttrs.filter(newAttrChanged).length; // the reviewer's own additions
     clearTimeout(saveTimer); saveTimer = null; store.clear(); state.draft = { savedAt: null, sig: "", status: "idle" };
-    state.resolved = { kind, applied: state.fields.filter((f) => !f.done).length - t.rejected + added, rejected: t.rejected, at: now() };
+    state.fields.forEach((f) => { f.signalAtDecision = f.confidence; });
+    const overrides = kind === "rejected" ? [] : state.fields.filter((f) => !f.done && f.status !== "rejected" && f.confidence === "review").map((f) => f.id);
+    state.resolved = { kind, applied: state.fields.filter((f) => !f.done).length - t.rejected + added, rejected: t.rejected, at: now(), overrides, warned: !!state.warned && overrides.length > 0 };
     reviewOpener = reviewOpenerSel = null; // focus goes to the snack bar, not back to the opener
     state.dcrInInbox = false;
     state.selected.delete(0);
@@ -1361,10 +1440,11 @@ ${tallyHTML()}
     const ch = (n) => `${n} ${n === 1 ? "change" : "changes"}`;
     const f = (n) => `${n} ${n === 1 ? "field" : "fields"}`;
     $("#toast-title").textContent = { approved: "DCR approved", resubmitted: "DCR sent for resubmission", rejected: "DCR rejected" }[r.kind];
+    const ov = r.overrides && r.overrides.length ? ` · ${r.overrides.length} applied despite Needs review` : "";
     $("#toast-text").textContent = r.kind === "approved"
-      ? `${state.merge ? MERGE.into.name : dcr.entityName} · ${ch(r.applied)} applied`
+      ? `${state.merge ? MERGE.into.name : dcr.entityName} · ${ch(r.applied)} applied${ov}`
       : r.kind === "resubmitted"
-        ? `${state.merge ? MERGE.into.name : dcr.entityName} · ${f(r.rejected)} returned to ${dcr.createdBy} with your comments, ${ch(r.applied)} applied`
+        ? `${state.merge ? MERGE.into.name : dcr.entityName} · ${f(r.rejected)} returned to ${dcr.createdBy} with your comments, ${ch(r.applied)} applied${ov}`
         : `${state.merge ? MERGE.into.name : dcr.entityName} · returned to ${dcr.createdBy} with your comment`;
     toast.className = `toast toast--${r.kind}`;
     $("#toast-view").hidden = false;
@@ -1467,7 +1547,7 @@ ${tallyHTML()}
       return;
     }
     const it = item(id), target = it.isExtra ? it.ref : it;
-    if (v !== target.value) { target.value = v; renderReview(); announce(`${it.label} set to ${v}.`); }
+    if (v !== target.value) { target.value = v; if (!it.isExtra) recheck(target); renderReview(); announce(`${it.label} set to ${v}.${target.checking ? " Checking the signal again." : ""}`); }
     $(`#val-${id}`).focus();
   }
   const ddRoots = [review, $("#wf-panel"), $("#profile-main")];
@@ -2285,7 +2365,7 @@ ${tallyHTML()}
         break;
       }
       case "revert": {
-        const f = field(id); f.value = f.proposed; renderReview();
+        const f = field(id); f.value = f.proposed; recheck(f); renderReview();
         $(`#val-${id}`)?.focus(); announce(`${f.label} reverted to the requester's value.`);
         break;
       }
@@ -2349,6 +2429,7 @@ ${tallyHTML()}
       }
       case "approve": case "resubmit": {
         if (loadingNow()) { showActionsNote(btn, `Available once all ${state.loading.total} changes have loaded.`); break; }
+        if (checkingAny()) { showActionsNote(btn, `Checking the signal for ${checkingAny().label}. One moment.`); break; }
         const c = toCheck().length;
         if (c) { blockedByMerge(btn, `Check the ${c === 1 ? "change" : `${c} changes`} affected by the merge first.`); break; }
         const bad = blockingRows();
@@ -2360,10 +2441,33 @@ ${tallyHTML()}
           announce(`Fix ${bad.length === 1 ? "1 field" : `${bad.length} fields`} before you ${btn.dataset.action}.`);
           break;
         }
-        submitDecision(btn.dataset.action === "approve" ? "approved" : "resubmitted");
+        const kind = btn.dataset.action === "approve" ? "approved" : "resubmitted";
+        const risky = state.fields.filter((f) => !f.done && f.status !== "rejected" && f.confidence === "review");
+        if (!risky.length) { submitDecision(kind); break; }
+        confirmOverride(risky, kind, btn);
+        break;
+      }
+      case "next-flag": {
+        const list = flaggedFields(); if (!list.length) break;
+        goToFlag(list[(list.findIndex((f) => f.id === state.flagAt) + 1) % list.length]);
         break;
       }
     }
+  }
+  // Stage 1: applying a change whose signal says Needs review asks once, naming the field and its reason.
+  // Only Needs review triggers it (No signal has no evidence against the change), so it stays rare.
+  async function confirmOverride(risky, kind, btn) {
+    const one = risky.length === 1, verb = kind === "approved" ? "Approve" : "Resubmit";
+    const ok = await confirmDialog({
+      title: one ? `${risky[0].label} still needs review` : `${risky.length} changes still need review`,
+      text: `${verb === "Approve" ? "Approving" : "Resubmitting"} applies ${one ? "it as it is" : "them as they are"}. Check ${one ? "it" : "them"} first, or ${verb.toLowerCase()} anyway.`,
+      list: risky.map((f) => `<strong>${esc(f.label)}</strong> · ${f.value == null ? "Removed" : esc(f.value)}: ${esc((f.reasons.find((r) => r.kind === "against") || f.reasons[0]).text)}`),
+      cancel: `Go to ${risky[0].label}`, ok: `${verb} anyway`,
+    });
+    if (ok) { state.warned = true; submitDecision(kind); return; }
+    if (xLastValue !== "cancel") return; // Esc: back to the button
+    if (!btn.closest("#review-dialog")) { openReview(); }
+    goToFlag(risky[0]);
   }
   panel.addEventListener("click", onAction);
   review.addEventListener("click", onAction);
@@ -2374,10 +2478,13 @@ ${tallyHTML()}
     state.touched.add(it.id);
     if (it.isExtra || it.isNew) it.ref.value = el.value.trim() || null;
     else it.value = el.value.trim() === "—" ? null : el.value;
+    if (!it.isExtra && !it.isNew) recheck(it);
     // "change" fires as focus leaves the box: re-render after focus has moved, then put focus (and any
     // half-typed text in the next box) back where the reviewer went, not on the box they just left.
-    setTimeout(() => {
-      const a = document.activeElement;
+    setTimeout(() => renderReviewKeepFocus(it.id), 0);
+  });
+  function renderReviewKeepFocus(fallbackId) {
+    const a = document.activeElement;
       const key = !a || !review.contains(a) ? null
         : a.id ? `#${CSS.escape(a.id)}`
         : a.dataset.action && a.closest("[data-id]") ? `[data-id="${a.closest("[data-id]").dataset.id}"] [data-action="${a.dataset.action}"]` : null;
@@ -2388,9 +2495,8 @@ ${tallyHTML()}
         if (typed && back.value !== typed.v) { back.value = typed.v; back.dispatchEvent(new Event("input", { bubbles: true })); }
         back.focus({ preventScroll: true });
         if (typed) try { back.setSelectionRange(typed.s, typed.e); } catch (_) {}
-      } else if (!a || !review.contains(a) || a === document.body) $(`#val-${it.id}`)?.focus();
-    }, 0);
-  });
+      } else if (!a || !review.contains(a) || a === document.body) $(`#val-${fallbackId}`)?.focus();
+  }
   review.addEventListener("input", (e) => {
     const el = e.target.closest("input.erow__input"); if (!el || el.readOnly) return;
     const li = el.closest("[data-id]"), it = item(li.dataset.id);
@@ -2440,6 +2546,7 @@ ${tallyHTML()}
     unrejectId = null;
     loadTimers.forEach(clearTimeout); loadTimers = [];
     clearTimeout(saveTimer); saveTimer = null;
+    Object.values(checkTimers).forEach(clearTimeout);
     [xdlg, udlg, cdlg, review].forEach((d) => { if (d.open) d.close(); });
     state = freshState(); store.clear();
     panel.hidden = true; toast.hidden = true;
@@ -2461,12 +2568,19 @@ ${tallyHTML()}
         at: `${String(y.getDate()).padStart(2, "0")}/${String(y.getMonth() + 1).padStart(2, "0")}/${y.getFullYear()} 04:09 PM` });
       field("website").value = "grotonfalcons.com";
       field("companyType").value = "Public Limited Company (PLC)";
+      ["website", "companyType"].forEach((id) => recheck(field(id), { immediate: true })); // the restored values carry their own signal
       store.set({ ...draftData(), savedAt: y.getTime() });
       state.draft = { savedAt: y.getTime(), sig: JSON.stringify(draftData()), status: "saved" };
       renderInbox(); renderWorkflow();
       $(reviewTrigger()).focus(); openReview(reviewTrigger());
     },
   };
+  $("#compare").addEventListener("change", (e) => {
+    display = e.target.value;
+    if (review.open && !state.viewing) renderReview();
+    if (!panel.hidden) renderPanel();
+    announce(display === "score" ? "Showing Iteration 1: confidence as a score. Numbers are demo data." : "Showing Iteration 2: confidence label with reasons.");
+  });
   $("#simulate").addEventListener("change", (e) => {
     const run = SIMULATE[e.target.value];
     e.target.value = "";

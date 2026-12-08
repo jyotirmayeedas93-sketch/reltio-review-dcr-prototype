@@ -7,6 +7,8 @@ A working, clickable prototype of the **Review DCR** experience from my Reltio W
 
 > **Branch `interaction-spec`:** this branch builds six decisions from the interaction specification (states, errors, edge cases and behaviour under load for every interaction in the review). They are: Reject always visible (R13), the rejection reason written inline under the row (R14), a Discard confirm when leaving Suggesting or Editing with changes (P6), a typed due date kept in sync with the calendar (P9), a searchable Add attribute picker (R9), and bulk Delete with a confirm and a result snack bar (I4). It also adds not-happy paths for the case study, played from the **Simulate…** menu. `main` and the live demo are unchanged.
 
+> **Branch `ai-decision-support`** (built on `interaction-spec`): section B of the case study, AI decision support. The three signals are named **High confidence**, **Needs review** and **No signal** (was *Not Validated*). Each signal now shows 2–3 short reasons that name their evidence, marked for or against the change, so conflicting signals are visible. Editing a value checks its signal again ("Checking…", then the new level and why). Applying a change whose signal says Needs review is recorded as a reviewer override in View DCR, together with the signal shown at decision time. A **Compare options** menu switches the confidence display between Iteration 1 (a score with colour, demo numbers) and Iteration 2 (label + why, the pick). See "AI decision support" below and `BUILD-LOG.md`.
+
 ---
 
 ## Try it (about 2 minutes)
@@ -20,7 +22,7 @@ A working, clickable prototype of the **Review DCR** experience from my Reltio W
 7. Click **+** on a row to add another value for that attribute. A new light-grey row (DS Grey/25) appears underneath with an empty dropdown. Values already in the request, such as *Green Corporation*, are greyed out in its menu. The new row has a delete icon instead of +.
 8. Click **Add attribute** to search the profile attributes that aren't in this request, grouped by card (type "dba", then Enter), such as *Doing Business As (DBA) Name*. It appears at the top as a light-grey row with its current profile value, ready to edit. It has **+** (add another value) and **delete**, with no undo, since you added it. Editing it shows **Updated**. A multi-value attribute such as *Industry Classification* adds one row per value. Once an attribute is added it leaves the menu, and deleting all of its rows puts it back. While a value is unchanged, an orange note under the box says it won't be sent as a change. The note disappears as soon as you edit it.
 9. Values are checked as you edit. Type letters into *Phone* and a red message appears under the box straight away. An incomplete value (for example 3 digits) or an emptied requester value is flagged once you leave the box. Each message disappears once the value is fixed. Approve and Resubmit don't go through while there's an error; they take you to the first one.
-10. Use the ⓘ icon on *High Confidence* to see why a field is clear.
+10. Use the ⓘ icon on *High confidence* to see why a field is clear. Needs review and No signal show their reasons open, each marked for (✓), against (!) or a note (?).
 11. While a field is rejected, the header **Reject** is disabled and **Approve** becomes **Resubmit** (the DS primary button). Resubmit sends the rejected fields back to the requester with your comments and applies the rest. With no rejections, **Approve** applies everything. Either way the snack bar confirms the result. The Workflow card shows the outcome, and **Review DCR** becomes **View DCR**, which opens the decided request read-only.
 12. On the approved request **8kqTMD12**, click **View DCR**. The same overlay opens as **View DCR**, a read-only history:
    - **Rounds:** Submitted → Sent back → Resubmitted → Approved, each showing who, when and how many comments.
@@ -29,6 +31,17 @@ A working, clickable prototype of the **Review DCR** experience from my Reltio W
    - On the rejected request **Rw4xLB90**, View DCR is simpler, because a rejection happens in the first review: no rounds, just each attribute's original and requested value (marked **Not applied**) and the reviewer's comment.
    - Your own DCR opens the same way once you've decided it.
 13. **Open Inbox** (bottom left) shows the same task from the Inbox: it has gone from the list. After **Reset demo**, the Inbox flow works on its own too: tick row checkboxes (the selection bar then shows icon-only **Reject**, **Approve**, **Delete** and **Archive** with tooltips on hover or focus. **Delete** asks first, since it can't be undone, then a snack bar reports the result. Data change requests can't be deleted, only rejected, so they stay selected. The other bulk actions aren't built yet), open the first task to see the review panel, and use the pencil icon to open the same Review DCR dialog. The panel's **Additional details** tab shows the profile's context without leaving the Inbox: its other attributes, relationships and hierarchy, segments and data quality, plus **Open full profile**. (Figma's Comments tab is gone, because comments live in the Review DCR overlay.)
+
+### AI decision support (branch `ai-decision-support`)
+
+- **Three signals, treated differently.** *High confidence* stays quiet: a badge, with its reasons behind ⓘ. *Needs review* opens its reasons. *No signal* is neutral grey, not an error, and says why there's no signal. *Company Type* shows a conflict: one reason for ("Matches the Salesforce record") and two against ("Registry lists Public Limited Company (PLC)", "Legal type rarely changes").
+- **Updates as you edit.** Pick *Public Limited Company (PLC)* for *Company Type*. The chip shows "Checking…", then turns **High confidence** with "Matches the registry record · Passes validation". The check runs when an edit is committed (a value picked, or focus leaving the box), never on each keystroke. Picking another value keeps it *Needs review*; going back to the requester's value restores the original signal. A typed value no source can check becomes *No signal*; one that fails validation becomes *Needs review*. Approve waits while a check is running.
+- **Reviewer override.** Approve while *Company Type* still says Needs review. The snack bar says "1 applied despite Needs review". In View DCR the row reads "Approved · signal was Needs review", and every field's history step records the signal shown at decision time.
+- **Confirm before approving against Needs review** (stage 1). Approve or Resubmit while a Needs review field isn't rejected: a dialog names the field and its main reason. **Go to Company Type** is the default and takes you to the row; **Approve anyway** applies it, and View DCR records "Approved after warning · signal was Needs review". No signal doesn't trigger it, so it stays rare.
+- **Next flagged field** (stage 2), in the summary line: steps through Needs review and No signal fields in list order ("1 of 2"), scrolling to the row, pulsing its signal and focusing it. The list never reorders. It disappears when nothing is flagged, and in Iteration 1.
+- The summary line uses the same words as the chips: "6 high confidence · 1 needs review · 1 no signal".
+- **Compare options** (bottom left) switches the confidence display: *Iteration 1* shows a score with colour (54%, 96%, — for no score), no reasons; the numbers are demo data. *Iteration 2*, label + why, is the design we picked.
+- The signals and their checks are scripted demo logic, not a model.
 
 ### Not-happy paths (Simulate menu, bottom left)
 
@@ -46,7 +59,7 @@ The whole flow also works with the keyboard alone.
 | Case study capability | In the prototype |
 |---|---|
 | Review in Context | Review starts from the entity profile the reviewer is already on, and the review panel opens over the Inbox so the queue stays visible |
-| Decision Support | Original → proposed values, with an AI confidence signal and its reasoning |
+| Decision Support | Original → proposed values, with an AI confidence signal and 2–3 reasons naming its evidence; the signal is checked again after an edit, and overrides are recorded |
 | Inline Collaboration | Rejecting a field requires a comment, which is pinned to that field and listed in Comments |
 | Continuous Resolution | Only rejected fields go back to the requester; everything else is applied |
 | Workflow Visibility | A live tally, comment count, read-only resolved state and snack bar |
@@ -55,8 +68,10 @@ The whole flow also works with the keyboard alone.
 ### Human–AI interaction principles
 
 - **Advisory, never acting.** Signals point the reviewer to where they should look. They never approve, reject, edit or hide a change.
-- **Explain every signal.** Flagged fields always show their reasoning, and High Confidence fields show it behind an info icon.
-- **Say "I don't know."** *Not Validated* is shown as its own state, separate from low confidence, so the system never guesses.
+- **Explain every signal.** Needs review and No signal always show their reasons, and High confidence shows them behind an info icon. Reasons name their evidence and say whether it supports or contradicts the change.
+- **Say "I don't know."** *No signal* is shown as its own state, separate from Needs review, so the system never guesses.
+- **Never stale.** A signal is checked again whenever the value it describes changes.
+- **The human decides, and it's recorded.** Applying a change against the signal needs no extra step, but View DCR records it with the signal that was shown.
 - **Proportional friction.** Flagged fields open with their reasoning visible, clear fields stay compact, and every rejection needs a comment.
 
 ### Built on a design system

@@ -303,6 +303,7 @@
         <h2 class="comment-dlg__title confirm-dlg__title" id="confirm-title"></h2>
       </div>
       <p class="confirm-dlg__text" id="confirm-desc"></p>
+      <ul class="confirm-dlg__list" id="confirm-list" hidden></ul>
       <div class="comment-dlg__footer">
         <button type="button" class="text-btn" id="confirm-cancel"></button>
         <button type="submit" class="text-btn text-btn--danger" id="confirm-ok"></button>
@@ -328,6 +329,12 @@
     <span>Prototype · demo data</span>
     <a class="link-btn" id="switch-view" href="#inbox">Open Inbox</a>
     <button type="button" class="link-btn" id="reset-demo">Reset demo</button>
+    <label class="proto-sim"><span class="sr-only">Compare confidence display options</span>
+      <select id="compare">
+        <option value="label">Confidence: label + why</option>
+        <option value="score">Confidence: score (iteration 1)</option>
+      </select>
+    </label>
     <label class="proto-sim"><span class="sr-only">Simulate a scenario</span>
       <select id="simulate">
         <option value="">Simulate…</option>

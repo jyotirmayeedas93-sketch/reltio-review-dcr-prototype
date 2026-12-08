@@ -2,8 +2,13 @@
  * Demo data, taken from the Inbox-Redesign Figma file, page
  * "Final end to end workflow" (frames Inbox-07, Inbox-08, Inbox-09 … 12).
  *
- * Reasoning for "High Confidence" fields is not shown in Figma (only an
+ * Reasoning for "High confidence" fields is not shown in Figma (only an
  * info icon), so that copy was written for this prototype: draftCopy: true.
+ *
+ * Section B (branch ai-decision-support): each field's signal now carries 2–3 short
+ * reasons that name their evidence, marked for or against the change. The old
+ * one-sentence "reasoning" is kept for reference. "score" is a DEMO percentage,
+ * used only by Compare options → Iteration 1 (score-style signal).
  */
 window.DEMO = {
   user: { initials: "PH", reviewer: "alexander.kirsanov" },
@@ -32,28 +37,39 @@ window.DEMO = {
 
   // change (what the REQUESTER did): "added" | "edited" | "deleted".
   // "Updated" is never in the data: it marks a value the REVIEWER changed in Review DCR.
-  // confidence: "high" | "review" | "notvalidated"
+  // confidence: "high" | "review" | "nosignal"  (High confidence / Needs review / No signal)
+  // reasons: [{ text, kind: "for" | "against" | "note" }], 2–3 per field, each naming its evidence
+  // score: demo percentage for Iteration 1 only; null = no score (No signal)
+  // registry: what the reference source holds, used when the signal is checked again after an edit
   // options: present when the value is picked from a list. Option lists are from the
   // open state of the "Company Type value (editable)" dropdowns in Figma (DS Menu).
   fields: [
     { id: "companyType", label: "Company Type", change: "added", original: "Limited Liability Company (LLC)", proposed: "Green Corporation",
       options: ["Limited Liability Company (LLC)", "Green Corporation", "Public Limited Company (PLC)", "Social Enterprise", "Cooperative Association", "Nonprofit Corporation"],
-      confidence: "review",
+      confidence: "review", score: 54, registry: "Public Limited Company (PLC)",
+      reasons: [{ kind: "for", text: "Matches the Salesforce record" }, { kind: "against", text: "Registry lists Public Limited Company (PLC)" }, { kind: "against", text: "Legal type rarely changes" }],
       reasoning: 'Legal entity type change from LLC to Corporation. No registry match found for "Green Corporation" at this address. Confirm with the requester before approving.' },
-    { id: "phone", label: "Phone", change: "added", original: null, proposed: "+1 860 555 0148", confidence: "high",
+    { id: "phone", label: "Phone", change: "added", original: null, proposed: "+1 860 555 0148", confidence: "high", score: 96,
+      reasons: [{ kind: "for", text: "Valid US number" }, { kind: "for", text: "Area code matches the Groton address" }],
       reasoning: "Valid US number. The 860 area code matches the Groton, CT address on this record.", draftCopy: true },
-    { id: "taxId", label: "Tax ID", change: "deleted", original: "06-1234567", proposed: null, confidence: "notvalidated",
+    { id: "taxId", label: "Tax ID", change: "deleted", original: "06-1234567", proposed: null, confidence: "nosignal", score: null,
+      reasons: [{ kind: "note", text: "No external source to check this value" }, { kind: "note", text: "Tax ID is a regulated field" }],
       reasoning: "Deletion of a regulated identifier. No external reference available to validate whether removal is intended." },
-    { id: "address", label: "Address Line 1", change: "edited", original: "12 Mystic Avenue", proposed: "120 Mystic Avenue", confidence: "high",
+    { id: "address", label: "Address Line 1", change: "edited", original: "12 Mystic Avenue", proposed: "120 Mystic Avenue", confidence: "high", score: 92,
+      reasons: [{ kind: "for", text: "Matches a standard postal address in Groton, CT" }],
       reasoning: "Matches a standardised postal address for Groton, CT.", draftCopy: true },
-    { id: "city", label: "City", change: "added", original: null, proposed: "Groton", confidence: "high",
+    { id: "city", label: "City", change: "added", original: null, proposed: "Groton", confidence: "high", score: 89,
+      reasons: [{ kind: "for", text: "Matches the address" }, { kind: "for", text: "Matches the phone area code" }],
       reasoning: "Consistent with the address and phone area code on this record.", draftCopy: true },
     { id: "country", label: "Country", change: "edited", original: "US", proposed: "United States",
-      options: ["Canada", "United States", "Mexico", "Brazil", "United Kingdom", "Germany"], confidence: "high",
+      options: ["Canada", "United States", "Mexico", "Brazil", "United Kingdom", "Germany"], confidence: "high", score: 98,
+      reasons: [{ kind: "for", text: "Same country, written in full" }],
       reasoning: "Same country written in full. No change in meaning.", draftCopy: true },
-    { id: "website", label: "Website", change: "edited", original: "groton-falcons.com", proposed: "groton-mystic-falcons.com", confidence: "high",
+    { id: "website", label: "Website", change: "edited", original: "groton-falcons.com", proposed: "groton-mystic-falcons.com", confidence: "high", score: 84,
+      reasons: [{ kind: "for", text: "Domain matches the company name" }, { kind: "for", text: "Site is live" }],
       reasoning: "New domain matches the updated legal name.", draftCopy: true },
-    { id: "employees", label: "Employee Count", change: "edited", original: "240", proposed: "310", confidence: "high",
+    { id: "employees", label: "Employee Count", change: "edited", original: "240", proposed: "310", confidence: "high", score: 81,
+      reasons: [{ kind: "for", text: "2 of 3 sources agree" }, { kind: "for", text: "Within the usual yearly change for this size" }],
       reasoning: "Within the typical year-on-year range for an organisation of this size.", draftCopy: true },
   ],
 
