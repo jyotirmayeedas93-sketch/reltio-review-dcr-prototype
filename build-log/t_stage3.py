@@ -23,6 +23,7 @@ with sync_playwright() as p:
     ok(d.locator("#reason-companyType .reason__tag").text_content().strip() == "AI draft", "labelled AI draft")
     ok(d.locator('#reason-companyType [data-chip="conflict"]').get_attribute("aria-pressed") == "true", "chip matches the evidence")
     ok(pg.evaluate("document.activeElement.id") == "reason-input-companyType", "focus in the box")
+    ok(d.locator('#reason-companyType [data-action="reason-regen"]').is_hidden(), "Restore AI draft hidden while the text is the AI draft")
     ok(not d.locator('#reason-companyType [data-action="reason-submit"]').is_disabled(), "Reject field enabled with the draft")
     pg.screenshot(path=str(OUT / "s3-ai-draft.png"))
     # chip steers the action sentence
@@ -32,15 +33,19 @@ with sync_playwright() as p:
     # editing turns AI draft into Edited
     ta.press("End"); ta.type(" Thanks.")
     ok(d.locator("#reason-companyType .reason__tag").text_content().strip() == "Edited", "editing shows Edited")
+    ok(d.locator('#reason-companyType [data-action="reason-regen"]').is_visible() and d.locator('#reason-companyType [data-action="reason-regen"]').text_content() == "Restore AI draft", "Restore AI draft appears after an edit")
     pg.screenshot(path=str(OUT / "s3-edited.png"))
-    # Regenerate restores the draft
+    # Restore AI draft puts the draft back and hides itself
     d.locator('#reason-companyType [data-action="reason-regen"]').click()
-    ok(not ta.input_value().endswith("Thanks.") and d.locator("#reason-companyType .reason__tag").text_content().strip() == "AI draft", "Regenerate restores the AI draft")
+    ok(not ta.input_value().endswith("Thanks.") and d.locator("#reason-companyType .reason__tag").text_content().strip() == "AI draft", "Restore AI draft restores the AI draft")
+    ok(ta.input_value().endswith("Please attach a document that confirms this value."), "restore keeps the chosen chip")
+    ok(d.locator('#reason-companyType [data-action="reason-regen"]').is_hidden(), "Restore AI draft hides again")
     # Clear empties and disables Reject field
     d.locator('#reason-companyType [data-action="reason-clear"]').click()
     ok(ta.input_value() == "" and d.locator('#reason-companyType [data-action="reason-submit"]').is_disabled(), "Clear empties; comment still required")
     ok(d.locator("#reason-companyType .reason__tag").count() == 0, "no AI label after Clear")
     d.locator('#reason-companyType [data-action="reason-regen"]').click()
+    ok(d.locator('#reason-companyType [data-chip="conflict"]').get_attribute("aria-pressed") == "true" and "registry's value" in ta.input_value(), "restore after Clear brings back the evidence's chip")
     # send as is
     d.locator('#reason-companyType [data-action="reason-submit"]').click(); pg.wait_for_timeout(300)
     card = pg.locator("#rail-list .cmt").last
@@ -58,7 +63,7 @@ with sync_playwright() as p:
     d.locator('.erow[data-id="phone"] [data-action="reject-field"]').click()
     ok(d.locator("#reason-input-phone").input_value() == "", "High confidence: no draft")
     ok(d.locator("#reason-phone .reason__tag").count() == 0, "High confidence: no AI label")
-    ok(d.locator('#reason-phone [data-action="reason-regen"]').count() == 0, "High confidence: no Regenerate")
+    ok(d.locator('#reason-phone [data-action="reason-regen"]').count() == 0, "High confidence: no Restore AI draft")
     d.locator('#reason-phone [data-chip="format"]').click()
     ok(d.locator("#reason-input-phone").input_value() == "Phone: Please correct the format and resubmit.", f"chip on High inserts only the reviewer's pick ({d.locator('#reason-input-phone').input_value()!r})")
     ok(d.locator("#reason-phone .reason__tag").count() == 0, "chip text isn't labelled AI")
@@ -74,16 +79,22 @@ with sync_playwright() as p:
     # Resubmit → View DCR shows origin
     d.locator('#review-actions [data-action="resubmit"]').click()
     if pg.locator("#confirm-dialog[open]").count(): pg.click("#confirm-ok")
-    pg.wait_for_selector("#toast:not([hidden])"); pg.click("#toast-view"); pg.wait_for_selector("#review-dialog[open]")
+    pg.wait_for_selector("#toast:not([hidden])"); pg.locator('#req-dcr [data-action="wf-review"]').click(); pg.wait_for_selector("#review-dialog[open]")
     rail = pg.locator("#rail-list").text_content()
-    ok("AI draft · sent as is" in rail and "AI draft · edited by the reviewer" in rail, "View DCR keeps where each comment came from")
+    ok("AI draft · sent as is" in rail and "AI draft · edited by the reviewer" in rail, "sent-back DCR keeps where each comment came from")
     pg.screenshot(path=str(OUT / "s3-history.png"))
 
-    # Keyboard: chips and Regenerate reachable by Tab, Ctrl+Enter still submits
+    # Keyboard: Clear, chips and Restore AI draft reachable by Tab, Ctrl+Enter still submits
     fresh(pg)
     d.locator('.erow[data-id="companyType"] [data-action="reject-field"]').click()
+    pg.keyboard.press("Shift+Tab")
+    ok(pg.evaluate("document.activeElement.dataset.action") == "reason-clear", "Clear reachable by keyboard")
+    pg.keyboard.press("Shift+Tab")
+    ok(pg.evaluate("document.activeElement.dataset.action") == "reason-chip", "chips reachable by keyboard (hidden Restore skipped)")
+    pg.focus("#reason-input-companyType"); pg.keyboard.type(" x")
     pg.keyboard.press("Shift+Tab"); pg.keyboard.press("Shift+Tab")
-    ok(pg.evaluate("document.activeElement.dataset.action") in ("reason-regen", "reason-clear"), "Regenerate/Clear reachable by keyboard")
+    ok(pg.evaluate("document.activeElement.dataset.action") == "reason-regen", "Restore AI draft reachable by keyboard after an edit")
+    pg.keyboard.press("Enter")
     pg.focus("#reason-input-companyType"); pg.keyboard.press("Control+Enter"); pg.wait_for_timeout(300)
     ok(d.locator('.erow[data-id="companyType"].erow--rejected').count() == 1, "Ctrl+Enter sends the draft")
     ok(not errs, f"no page errors {errs}")

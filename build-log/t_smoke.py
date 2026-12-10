@@ -34,10 +34,9 @@ with sync_playwright() as p:
     d.locator('#review-actions [data-action="resubmit"]').click()
     pg.wait_for_selector("#confirm-dialog[open]"); pg.click("#confirm-ok")
     pg.wait_for_selector("#toast:not([hidden])")
-    ok("returned" in pg.locator("#toast-text").inner_text(), "resubmitted toast")
-    pg.click("#toast-view"); pg.wait_for_selector("#review-dialog[open]")
-    ok(d.locator('.hrow[data-hfield="website"]').count()==1, "View DCR after resubmit")
-    ok(d.locator(".hrow__note").count()==1, "only the Needs review field counts as an override (the reviewer's own edit doesn't)")
+    ok("sent back to" in pg.locator("#toast-text").inner_text() and "accepted" in pg.locator("#toast-text").inner_text(), "sent back toast")
+    pg.locator('#req-dcr [data-action="wf-review"]').click(); pg.wait_for_selector("#review-dialog[open]")
+    ok("waiting for changes" in d.locator(".obanner").inner_text(), "sent-back DCR opens locked, not as history")
     # Simulate scenarios
     for sc, wait in [("merged",800),("submitFails",500),("largeFails",8000)]:
         pg.keyboard.press("Escape"); pg.select_option("#simulate", sc); pg.wait_for_timeout(wait)

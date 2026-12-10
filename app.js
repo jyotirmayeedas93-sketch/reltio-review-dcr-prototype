@@ -51,6 +51,13 @@
       rejecting: null,        // field id whose inline rejection reason box is open (R14)
       drafts: {},             // unsent rejection reasons per field id (kept when another box opens)
       draftMeta: {},          // stage 3: per field id { ai, chip, generated } for an AI-drafted reason
+      proof: {},              // proof waiting to be sent, by key (field id, "main", "r-<field id>"): [{ kind: "file"|"link", name, size?, url? }]
+      // Two-way flow. phase: "review" (with the reviewer) | "sentback" (with the requester). Closed = state.resolved.
+      phase: "review",
+      log: { stages: [{ id: "s1", label: "Submitted", by: dcr.createdBy, role: "Requester", at: dcr.createdOn }], steps: {} },
+      replying: null,         // field id whose reply box is open (requester)
+      replyDrafts: {},
+      accOpen: false,         // the "Accepted" group is collapsed by default
       merge: null,            // Clip 2: { checked: Set } once the profile was merged into another one
       submit: null,           // Clip 5: { kind: "approved"|"resubmitted", phase: "sending"|"failed" }
       simFail: 0,             // Clip 5 (Simulate): how many submit attempts fail before one goes through
@@ -61,6 +68,12 @@
     };
   }
   let state = freshState();
+  // Who the demo is shown as. Reviewer = alexander.kirsanov; requester = whoever created the DCR.
+  let persona = "reviewer";
+  const REVIEWER = user.reviewer, REQUESTER = dcr.createdBy;
+  const me = () => persona === "requester" ? REQUESTER : REVIEWER;
+  const myRole = () => persona === "requester" ? "Requester" : "Reviewer";
+  const fmtDay = (at) => String(at).split(" ")[0];
   // Section B: the signal a field arrived with, so reverting an edit restores it exactly
   function withSeed(f) {
     f.reasons = f.reasons || [{ kind: f.confidence === "review" ? "against" : f.confidence === "high" ? "for" : "note", text: f.reasoning }];
@@ -121,7 +134,7 @@
   function tally() {
     const t = { edited: 0, added: 0, deleted: 0, rejected: 0 };
     state.fields.forEach((f) => {
-      if (f.done) return; // already on the merged profile: not part of the approval
+      if (f.done || f.accepted) return; // merged already, or accepted in an earlier round: not part of this decision
       if (f.status === "rejected") t.rejected++;
       else if (f.change === "added") t.added++;
       else if (f.change === "deleted") t.deleted++;
@@ -131,7 +144,7 @@
   }
   function confCounts() {
     const c = { high: 0, review: 0, nosignal: 0 };
-    state.fields.forEach((f) => c[f.confidence]++);
+    state.fields.forEach((f) => { if (!f.accepted) c[f.confidence]++; });
     return c;
   }
   function summaryText() {
@@ -305,7 +318,7 @@
   }
   // Stage 2, Suggest: "Next flagged field" steps through Needs review and No signal fields in list order.
   // The list never reorders (D2); the AI only points to where to look.
-  const flaggedFields = () => state.fields.filter((f) => !f.done && f.status !== "rejected" && !f.checking && (f.confidence === "review" || f.confidence === "nosignal"));
+  const flaggedFields = () => state.fields.filter((f) => !f.done && !f.accepted && f.status !== "rejected" && !f.checking && (f.confidence === "review" || f.confidence === "nosignal"));
   function nextFlagLabel() {
     const list = flaggedFields(), i = list.findIndex((f) => f.id === state.flagAt);
     return `Next flagged field<span class="ai-summary__pos"> · ${i < 0 ? `${list.length} flagged` : `${i + 1} of ${list.length}`}</span>`;
@@ -373,7 +386,7 @@
     el.title = state.draft.savedAt ? `Saved ${draftWhen(state.draft.savedAt)}` : "";
   }
   function trackDraft() {
-    if (state.resolved || state.viewing) return;
+    if (state.resolved || state.viewing || persona !== "reviewer" || state.log.stages.length > 1) return;
     const sig = JSON.stringify(draftData());
     if (sig === state.draft.sig) return;
     state.draft.sig = sig;
@@ -437,7 +450,7 @@
   // silent retry. If that fails too, the dialog stays open with everything the reviewer did, and
   // Retry sends the same decision again (same request ID on a real server, so it can't apply twice).
   const sending = () => !!state.submit && state.submit.phase === "sending";
-  const VERB = { approved: ["Approve", "Approving…", "approve this request"], resubmitted: ["Resubmit", "Resubmitting…", "send this request back"] };
+  const VERB = { approved: ["Approve", "Approving…", "approve this request"], resubmitted: ["Send back", "Sending back…", "send this request back"] };
   let offline = !navigator.onLine;
   function submitDecision(kind) {
     if (sending()) return;
@@ -687,8 +700,10 @@
     }, 900);
   }
   // "Edited"/"Added"/"Deleted" = what the requester did. "Updated" = the reviewer changed the value here.
+  // The requester's latest value: their first proposal, or what they resubmitted in a later round
+  const baseOf = (f) => f.cameBack ? f.resubValue : f.proposed;
   function tagHTML(f) {
-    if (f.value !== f.proposed) return `<span class="tag tag--updated">Updated<span class="sr-only"> by you</span></span>`;
+    if (f.value !== baseOf(f)) return `<span class="tag tag--updated">Updated<span class="sr-only"> by you</span></span>`;
     return `<span class="tag tag--${f.change}">${CHANGE_LABEL[f.change]}</span>`;
   }
   const fmt = (v) => (v == null || v === "" ? "—" : v);
@@ -759,7 +774,7 @@
     const locked = !!state.resolved || !!f.done || sending();
     const flagged = f.mergeFlag && toCheck().includes(f);
     const n = state.comments.filter((c) => c.fieldId === f.id).length;
-    const changed = f.value !== f.proposed;
+    const changed = f.value !== baseOf(f);
     const inputId = `val-${f.id}`;
     const fMsg = shownMsg(f);
     const fieldCtl = f.options
@@ -769,7 +784,7 @@
       <li class="erow${rejected ? " erow--rejected" : ""}${flagged ? " erow--flag" : ""}${f.done ? " erow--done" : ""}" data-id="${f.id}">
         ${confChip(f, "d")}
         <div class="erow__content">
-          <label class="erow__label" id="lbl-${f.id}" for="${inputId}">${inDraft(f.id) ? `<span class="draft-dot" aria-hidden="true" title="In your draft"></span>` : ""}${esc(f.label)}${inDraft(f.id) ? `<span class="sr-only"> (in your draft)</span>` : ""}</label>
+          <label class="erow__label" id="lbl-${f.id}" for="${inputId}">${inDraft(f.id) ? `<span class="draft-dot" aria-hidden="true" title="In your draft"></span>` : ""}${esc(f.label)}${inDraft(f.id) ? `<span class="sr-only"> (in your draft)</span>` : ""}${f.cameBack ? `<span class="came-back came-back--${f.cameBack}">${f.cameBack === "changed" ? "Changed" : "Replied"}</span>` : ""}</label>
           <span class="erow__old${f.change === "deleted" ? " erow__old--removed" : ""}"><span class="sr-only">Current value${f.mergeFlag || f.done ? " on the merged profile" : ""}: </span>${esc(fmt(f.original))}</span>
           <span class="erow__arrow" aria-hidden="true">→</span>
           <span class="erow__field">${fieldCtl}</span>
@@ -787,6 +802,7 @@
         ${f.options ? "" : msgHTML(f.id, fMsg)}
         ${state.merge ? mergeFlagHTML(f) : ""}
         ${whyHTML(f, "d")}
+        ${f.cameBack ? threadHTML(f, { lastOnly: true }) : ""}
         ${reasonHTML(f)}
         ${n ? `<button type="button" class="comment-pin" data-action="show-comments" aria-label="${n} ${n === 1 ? "comment" : "comments"} on ${esc(f.label)}">${icon("mode_comment", 18)}<span class="comment-pin__n" aria-hidden="true">${n}</span></button>` : ""}
       </li>${extraOf(f.id).map((x) => xrowHTML(f, x)).join("")}`;
@@ -824,6 +840,8 @@
       : "";
     return [what, todo].filter(Boolean).join(" ");
   }
+  // The AI draft for the chip in use (or the evidence's own chip). "Restore AI draft" shows only when the text differs.
+  const aiDraftOf = (f) => { const ev = evidenceOf(f); if (!ev) return null; const m = state.draftMeta[f.id] || {}; return draftReason(f, m.chip || ev.kind); };
   function startReason(f) {
     if (state.drafts[f.id]) return; // keep what the reviewer already has
     const ev = evidenceOf(f);
@@ -831,6 +849,62 @@
     const text = draftReason(f, null);
     state.drafts[f.id] = text;
     state.draftMeta[f.id] = { ai: true, chip: ev.kind, generated: text };
+  }
+  // ---------- Proof: a file or a link attached to a field's comment ----------
+  // Proof sits on the field it supports (not somewhere on the request), travels with the comment into
+  // View DCR, and can't be removed once the DCR is decided. Demo: files stay in this browser tab only.
+  const PROOF_TYPES = /\.(pdf|png|jpe?g|docx)$/i, PROOF_MAX = 10 * 1024 * 1024;
+  const fileSize = (n) => n == null ? "" : n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
+  const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch (e) { return u; } };
+  function proofItemHTML(a) {
+    const ic = icon(a.kind === "link" ? "link" : "attach_file", 14);
+    const label = a.kind === "link" ? `${esc(a.name)}${a.name !== hostOf(a.url) ? ` <span class="proof__meta">${esc(hostOf(a.url))}</span>` : ""}` : `${esc(a.name)} <span class="proof__meta">${fileSize(a.size)}</span>`;
+    return a.url ? `<a class="proof__open" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${ic}<span>${label}</span><span class="sr-only"> (opens in a new tab)</span></a>`
+      : `<span class="proof__open">${ic}<span>${label}</span></span>`;
+  }
+  const attachHTML = (c) => c.attachments && c.attachments.length
+    ? `<ul class="proof proof--sent" aria-label="Proof attached">${c.attachments.map((a) => `<li class="proof__item">${proofItemHTML(a)}</li>`).join("")}</ul>` : "";
+  function proofEditHTML(key) {
+    const f = { id: key }; // the key names the box: a field id (reason), "main" (comment box) or "r-<field>" (reply)
+    const list = state.proof[f.id] || [], adding = state.addingLink === f.id;
+    return `<div class="proof-edit" data-proof-for="${esc(key)}">
+        <div class="proof-edit__bar">
+          <span class="proof-edit__label">Proof</span>
+          <button type="button" class="link-btn" data-action="proof-file">${icon("attach_file", 14)}Attach file</button>
+          <input type="file" class="sr-only" id="proof-file-${f.id}" data-proof-file="${f.id}" accept=".pdf,.png,.jpg,.jpeg,.docx" tabindex="-1" aria-hidden="true">
+          <button type="button" class="link-btn" data-action="proof-link" aria-expanded="${adding}">${icon("link", 14)}Add link</button>
+          <span class="proof-edit__rule">PDF, PNG, JPG or DOCX, up to 10 MB</span>
+        </div>
+        ${adding ? `<div class="proof-edit__link">
+          <label class="sr-only" for="proof-url-${f.id}">Link to the source</label>
+          <input type="url" class="proof-edit__url" id="proof-url-${f.id}" placeholder="https://" value="${esc(state.linkDraft || "")}" aria-describedby="proof-err-${f.id}">
+          <button type="button" class="text-btn" data-action="proof-link-add">Add</button>
+          <button type="button" class="text-btn" data-action="proof-link-cancel">Cancel</button>
+        </div>` : ""}
+        <p class="proof-edit__err" id="proof-err-${f.id}" role="alert">${state.proofErr && state.proofErr.id === f.id ? esc(state.proofErr.text) : ""}</p>
+        ${list.length ? `<ul class="proof" aria-label="Proof to send">${list.map((a, i) => `<li class="proof__item">${proofItemHTML(a)}<button type="button" class="proof__remove" data-action="proof-remove" data-i="${i}" aria-label="Remove ${esc(a.name)}">${icon("close", 14)}</button></li>`).join("")}</ul>` : ""}
+      </div>`;
+  }
+  // Main comment box: proof chips, the link field and errors sit inside the box, above the text
+  function composerHTML() {
+    const list = state.proof.main || [], adding = state.addingLink === "main", err = state.proofErr && state.proofErr.id === "main" ? state.proofErr.text : "";
+    if (!list.length && !adding && !err) return "";
+    return `${list.length ? `<ul class="proof composer__chips" aria-label="Proof to send">${list.map((a, i) => `<li class="proof__item">${proofItemHTML(a)}<button type="button" class="proof__remove" data-action="proof-remove" data-i="${i}" aria-label="Remove ${esc(a.name)}">${icon("close", 14)}</button></li>`).join("")}</ul>` : ""}
+      ${adding ? `<div class="proof-edit__link">
+          <label class="sr-only" for="proof-url-main">Link to the source</label>
+          <input type="url" class="proof-edit__url" id="proof-url-main" placeholder="https://" value="${esc(state.linkDraft || "")}" aria-describedby="proof-err-main">
+          <button type="button" class="text-btn" data-action="proof-link-add">Add</button>
+          <button type="button" class="text-btn" data-action="proof-link-cancel">Cancel</button>
+        </div>` : ""}
+      ${err ? `<p class="proof-edit__err" id="proof-err-main" role="alert">${esc(err)}</p>` : ""}`;
+  }
+  // Send needs text: proof never goes without a comment that says what it shows
+  function syncComposer() {
+    const ta = $("#comment-input"); if (!ta) return;
+    const txt = ta.value.trim(), has = (state.proof.main || []).length > 0;
+    $("#comment-send").disabled = !txt;
+    $("#composer-hint").textContent = has && !txt ? "Add a comment that says what this proof shows." : "";
+    ta.style.height = "auto"; ta.style.height = `${Math.min(ta.scrollHeight, 120)}px`;
   }
   function reasonHTML(f) {
     if (state.rejecting !== f.id || state.resolved || f.status === "rejected") return "";
@@ -844,10 +918,11 @@
         </div>
         <div class="reason__tools">
           <div class="reason__chips" role="group" aria-label="Reason type">${CHIPS.map(([k, t]) => `<button type="button" class="chip" data-action="reason-chip" data-chip="${k}" aria-pressed="${m.chip === k}">${t}</button>`).join("")}</div>
-          ${evidenceOf(f) ? `<button type="button" class="link-btn reason__regen" data-action="reason-regen">Regenerate</button>` : ""}
+          ${evidenceOf(f) ? `<button type="button" class="link-btn reason__regen" data-action="reason-regen" ${v === aiDraftOf(f) ? "hidden" : ""}>Restore AI draft</button>` : ""}
           <button type="button" class="link-btn" data-action="reason-clear" ${v ? "" : "disabled"}>Clear</button>
         </div>
         <textarea class="reason__input" id="reason-input-${f.id}" data-reason="${f.id}" rows="2" maxlength="1000" aria-required="true" aria-describedby="reason-hint-${f.id}">${esc(v)}</textarea>
+        ${proofEditHTML(f.id)}
         <div class="reason__foot">
           <p class="reason__hint" id="reason-hint-${f.id}">${ai ? "Drafted from the evidence above. Check it before you send. " : ""}The requester sees this next to the field. ${MOD_KEY}+Enter rejects, Esc cancels.</p>
           <p class="reason__count" ${v.length >= 900 ? "" : "hidden"}>${v.length} / 1,000</p>
@@ -865,8 +940,32 @@
     ta.focus({ preventScroll: true });
     ta.setSelectionRange(ta.value.length, ta.value.length);
   }
+  // Changed = the reviewer typed something other than the AI draft, or added proof. Then Cancel/Esc asks first.
+  function reasonChanged(id) {
+    const v = (state.drafts[id] || "").trim(), m = state.draftMeta[id] || {};
+    return (state.proof[id] || []).length > 0 || (!!v && v !== (m.generated || "").trim());
+  }
+  async function askCancelReason(id) {
+    if (!reasonChanged(id)) { cancelReason(id); return; }
+    const ok = await confirmDialog({ title: "Discard this rejection?", text: `Your reason${(state.proof[id] || []).length ? " and proof" : ""} for ${field(id).label} will be removed. The field won't be rejected.`, cancel: "Keep editing", ok: "Discard" });
+    if (ok) cancelReason(id);
+  }
+  // The requester's reply box works the same way: Esc or Cancel, and a question first if they typed or attached something
+  function cancelReply() {
+    const fid = state.replying; if (!fid) return;
+    state.replying = null; delete state.replyDrafts[fid]; delete state.proof[`r-${fid}`]; state.addingLink = null; state.proofErr = null;
+    renderReview(); review.querySelector(`.erow[data-id="${fid}"] [data-action="reply-open"]`)?.focus();
+    announce(`Reply to ${field(fid).label} cancelled.`);
+  }
+  async function askCancelReply() {
+    const fid = state.replying; if (!fid) return;
+    const hasProof = (state.proof[`r-${fid}`] || []).length > 0;
+    if (!(state.replyDrafts[fid] || "").trim() && !hasProof) { cancelReply(); return; }
+    const ok = await confirmDialog({ title: "Discard this reply?", text: `Your reply${hasProof ? " and proof" : ""} about ${field(fid).label} will be removed.`, cancel: "Keep editing", ok: "Discard" });
+    if (ok) cancelReply();
+  }
   function cancelReason(id) {
-    delete state.drafts[id]; delete state.draftMeta[id];
+    delete state.drafts[id]; delete state.draftMeta[id]; delete state.proof[id]; state.addingLink = null; state.proofErr = null;
     state.rejecting = null;
     renderReview();
     review.querySelector(`.erow[data-id="${id}"] [data-action="reject-field"]`)?.focus();
@@ -878,6 +977,7 @@
     const m = state.draftMeta[id] || {};
     delete state.drafts[id]; delete state.draftMeta[id];
     state.rejecting = null;
+    state.pendingProof = state.proof[id] || []; delete state.proof[id]; state.addingLink = null; state.proofErr = null;
     // history records where the reason came from: sent as drafted, edited, or written by the reviewer
     state.pending = { kind: "field", id, origin: m.ai ? (text === m.generated.trim() ? "ai" : "ai-edited") : "reviewer" };
     applyComment(text);
@@ -1056,7 +1156,7 @@
       const tip = `Available once all ${state.loading.total} changes have loaded`;
       return `
       <button type="button" class="btn btn--reject" data-action="reject-request" data-from="${from}" aria-haspopup="dialog"${n ? " disabled" : ""}>Reject</button>
-      <button type="button" class="btn ${n ? "btn--primary" : "btn--approve"} is-blocked" data-action="${n ? "resubmit" : "approve"}" title="${tip}" aria-describedby="load-hint-${from}">${n ? "Resubmit" : "Approve"}</button>
+      <button type="button" class="btn ${n ? "btn--primary" : "btn--approve"} is-blocked" data-action="${n ? "resubmit" : "approve"}" title="${tip}" aria-describedby="load-hint-${from}">${n ? "Send back" : "Approve"}</button>
       <span class="sr-only" id="load-hint-${from}">${tip}.</span>`;
     }
     const c = toCheck().length;
@@ -1067,16 +1167,18 @@
       <button type="button" class="btn btn--approve${blk}" data-action="approve">Approve</button>${mhint}`;
     const hint = `actions-hint-${from}`;
     return `
-      <button type="button" class="btn btn--reject" disabled aria-describedby="${hint}" title="Field rejections are in progress. Resubmit sends them back to the requester.">Reject</button>
-      <button type="button" class="btn btn--primary${c ? " is-blocked" : ""}" data-action="resubmit" aria-describedby="${hint}${c ? ` merge-hint-${from}` : ""}"${c ? ` title="Check the ${c === 1 ? "change" : `${c} changes`} affected by the merge first."` : ""}>Resubmit</button>${mhint}
-      <span class="sr-only" id="${hint}">${n} ${n === 1 ? "field is" : "fields are"} rejected. Resubmit sends ${n === 1 ? "it" : "them"} back to the requester with your comments and applies the other changes.</span>`;
+      <button type="button" class="btn btn--reject" disabled aria-describedby="${hint}" title="Field rejections are in progress. Send back returns them to the requester.">Reject</button>
+      <button type="button" class="btn btn--primary${c ? " is-blocked" : ""}" data-action="resubmit" aria-describedby="${hint}${c ? ` merge-hint-${from}` : ""}"${c ? ` title="Check the ${c === 1 ? "change" : `${c} changes`} affected by the merge first."` : ""}>Send back</button>${mhint}
+      <span class="sr-only" id="${hint}">${n} ${n === 1 ? "field is" : "fields are"} rejected. Send back returns ${n === 1 ? "it" : "them"} to the requester with your comments. The other changes are accepted and applied when the DCR is approved.</span>`;
   }
   function renderReview() {
     dd = null; ap = null;
     $("#review-title").textContent = state.viewing ? "View DCR" : "Review DCR";
     $("#comment-form").hidden = !!state.viewing;
     $("#rail-closed").hidden = !state.viewing;
-    if (state.viewing) { renderHistory(historyFor(state.viewing)); return; }
+    if (state.viewing) { $("#composer-attach").innerHTML = ""; renderHistory(historyFor(state.viewing)); return; }
+    const view = viewMode();
+    if (view !== "review") { renderOpenView(view); return; }
     const t = tally();
     const r = state.resolved;
     $("#review-actions").innerHTML = r ? "" : actionsHTML("dialog");
@@ -1099,40 +1201,156 @@ ${tallyHTML()}
       ${progressHTML()}
       ${state.resolved ? "" : addAttrHTML()}
       <div class="ai-summary">${aiSummaryInner()}</div>
-      <ul class="edit-rows" aria-label="Suggested changes" aria-busy="${loadingNow()}">${state.newAttrs.map(arowHTML).join("")}${shownFields().map(erowHTML).join("")}${loadTailHTML()}</ul>`;
+      ${anyAccepted() ? `<h4 class="grp__title">Came back to you (${shownFields().filter((f) => !f.accepted).length})</h4><p class="grp__help">The requester answered these on ${esc(fmtDay(state.log.stages[state.log.stages.length - 1].at))}. Approve, or send back again.</p>` : ""}
+      <ul class="edit-rows" aria-label="${anyAccepted() ? "Changes that came back" : "Suggested changes"}" aria-busy="${loadingNow()}">${state.newAttrs.filter((x) => !x.accepted).map(arowHTML).join("")}${shownFields().filter((f) => !f.accepted).map(erowHTML).join("")}${loadTailHTML()}</ul>
+      ${anyAccepted() ? acceptedGroupHTML("Applied when you approve the DCR.") : ""}`;
     renderRail();
     trackDraft(); paintDraftStatus();
+  }
+  // ---------- Open DCRs that aren't the reviewer's turn, and the requester's Update DCR ----------
+  const anyAccepted = () => state.fields.some((f) => f.accepted);
+  function viewMode() {
+    if (persona === "requester") return state.phase === "sentback" ? "update" : "req-wait";
+    return state.phase === "sentback" ? "rev-wait" : "review";
+  }
+  const TAG = (f) => tagHTML(f);
+  function roRowHTML(f, extra = "") {
+    return `<li class="erow erow--ro" data-id="${f.id}">
+        <div class="erow__content">
+          <span class="erow__label">${esc(f.label)}</span>
+          <span class="erow__old${f.change === "deleted" ? " erow__old--removed" : ""}"><span class="sr-only">Current value: </span>${esc(fmt(f.original))}</span>
+          <span class="erow__arrow" aria-hidden="true">→</span>
+          <span class="erow__ro-val"><span class="sr-only">Proposed value: </span>${esc(fmt(f.value))}</span>
+          <span class="erow__tools"></span>
+          <span class="erow__end">${TAG(f)}</span>
+        </div>${extra}
+      </li>`;
+  }
+  // The conversation on one field, shown under its row: the reviewer's reason (with proof and AI label) and replies
+  function threadHTML(f, { lastOnly = false, requester = false } = {}) {
+    let list = state.comments.filter((c) => c.fieldId === f.id && (c.kind === "rejection" || c.kind === "reply"));
+    if (lastOnly) list = list.filter((c) => c.kind === "reply" && !c.stage || c.kind === "reply" && c.stage === f.cameBackStage);
+    if (requester) list = list.filter((c) => c.kind === "rejection" ? c.stage === lastSentStage() : !c.stage);
+    if (!list.length) return "";
+    return `<ul class="thread" aria-label="Conversation on ${esc(f.label)}">${list.map((c) => `
+        <li class="thread__item thread__item--${c.kind}">
+          <p class="thread__who">${esc(c.by || REVIEWER)} <span class="cmt__role">${c.role || "Reviewer"}</span> <span class="thread__when">${esc(c.at)}</span></p>
+          <p class="thread__text">${esc(c.text)}</p>${attachHTML(c)}${originHTML(c)}
+        </li>`).join("")}</ul>`;
+  }
+  const lastSentStage = () => { const st = state.log.stages.filter((x) => x.label === "Sent back for changes"); return st.length ? st[st.length - 1].id : null; };
+  function acceptedGroupHTML(note) {
+    const acc = state.fields.filter((f) => f.accepted);
+    const xs = [...state.extra.filter((x) => x.accepted).map((x) => ({ id: x.id, label: field(x.of).label, original: null, value: x.value, change: "added" })),
+      ...state.newAttrs.filter((x) => x.accepted).map((x) => ({ id: x.id, label: x.attr, original: x.current, value: x.value, change: "added" }))];
+    const n = acc.length + xs.length;
+    return `<section class="grp grp--accepted">
+        <button type="button" class="grp__toggle" data-action="acc-toggle" aria-expanded="${state.accOpen}" aria-controls="acc-rows">${icon(state.accOpen ? "arrow_up_20" : "expand_more_20", 20)}Accepted (${n})</button>
+        <p class="grp__help">${esc(note)}</p>
+        <ul class="edit-rows edit-rows--muted" id="acc-rows" aria-label="Accepted changes" ${state.accOpen ? "" : "hidden"}>${[...acc, ...xs].map((f) => roRowHTML(f)).join("")}</ul>
+      </section>`;
+  }
+  function reqRowHTML(f) {
+    const ans = answerOf(f), inputId = `val-${f.id}`, fMsg = shownMsg(f);
+    const deleted = f.change === "deleted", kept = deleted && f.value != null;
+    const ctl = deleted
+      ? `<span class="erow__ro-val">${kept ? esc(fmt(f.value)) : "—"}</span>`
+      : f.options ? ddHTML(f.id, f.options, f.value, [], false)
+      : `<input class="erow__input" id="${inputId}" data-action="edit" value="${esc(f.value == null ? "" : f.value)}" aria-describedby="msg-${f.id}" ${invalidAttrs(fMsg)}>`;
+    const status = ans === "changed" ? `<span class="ans ans--done">${icon("done", 14)}Changed</span>`
+      : ans === "replied" ? `<span class="ans ans--done">${icon("done", 14)}Replied</span>` : `<span class="ans">Not answered yet</span>`;
+    const replying = state.replying === f.id, rk = `r-${f.id}`;
+    return `<li class="erow erow--back" data-id="${f.id}">
+        <div class="erow__content">
+          <label class="erow__label" id="lbl-${f.id}" for="${inputId}">${esc(f.label)}</label>
+          <span class="erow__old${deleted ? " erow__old--removed" : ""}"><span class="sr-only">Current value: </span>${esc(fmt(f.original))}</span>
+          <span class="erow__arrow" aria-hidden="true">→</span>
+          <span class="erow__field">${ctl}</span>
+          <span class="erow__tools">${f.value !== f.sentValue ? `<button type="button" class="icon-btn" data-action="req-undo" aria-label="Undo your change to ${esc(f.label)}">${icon("undo", 20)}</button>` : ""}</span>
+          <span class="erow__end">${TAG(f)}${status}</span>
+        </div>
+        ${deleted ? `<p class="erow__keep"><button type="button" class="link-btn" data-action="req-keep">${kept ? `Remove ${esc(f.label)} as first requested` : `Keep ${esc(fmt(f.original))} instead`}</button></p>` : ""}
+        ${f.options || deleted ? "" : msgHTML(f.id, fMsg)}
+        ${threadHTML(f, { requester: true })}
+        ${replying ? `<div class="reason reason--reply" id="reply-${f.id}">
+            <label class="reason__label" for="reply-input-${f.id}">Reply to ${esc(REVIEWER)} about ${esc(f.label)}</label>
+            <textarea class="reason__input" id="reply-input-${f.id}" data-reply="${f.id}" rows="2" placeholder="Explain your value, or what you changed">${esc(state.replyDrafts[f.id] || "")}</textarea>
+            ${proofEditHTML(rk)}
+            <div class="reason__foot"><p class="reason__hint">${REVIEWER} sees this next to the field when you resubmit.</p>
+              <button type="button" class="text-btn" data-action="reply-cancel">Cancel</button>
+              <button type="button" class="text-btn text-btn--primary" data-action="reply-send" ${(state.replyDrafts[f.id] || "").trim() ? "" : "disabled"}>Add reply</button></div>
+          </div>` : `<p class="erow__reply-btn"><button type="button" class="link-btn" data-action="reply-open">${icon("mode_comment", 16)}Reply</button></p>`}
+      </li>`;
+  }
+  function renderOpenView(view) {
+    const back = returnedFields(), sent = state.log.stages[state.log.stages.length - 1];
+    const answered = back.filter((f) => answerOf(f)).length;
+    $("#review-title").textContent = view === "update" ? "Update DCR" : "Review DCR";
+    $("#comment-form").hidden = false; $("#rail-closed").hidden = true;
+    $("#review-actions").innerHTML = view === "update"
+      ? `<button type="button" class="btn btn--primary${answered < back.length ? " is-blocked" : ""}" data-action="req-resubmit">Resubmit</button>`
+      : `<span class="hist-status hist-status--${view === "rev-wait" ? "resubmitted" : "approved"}">${icon(view === "rev-wait" ? "send" : "review_dcr", 18)}${view === "rev-wait" ? `With ${esc(REQUESTER)}` : `With ${esc(REVIEWER)}`}</span>`;
+    const banner = view === "update"
+      ? `<section class="obanner" role="status"><p><strong>${esc(REVIEWER)}</strong> sent back ${back.length} ${back.length === 1 ? "field" : "fields"} on ${esc(fmtDay(sent.at))}. Change ${back.length === 1 ? "it" : "them"} or reply, then resubmit.</p><p class="obanner__count">${answered} of ${back.length} answered</p></section>`
+      : view === "rev-wait"
+        ? `<section class="obanner obanner--wait" role="status"><p>Sent back to <strong>${esc(REQUESTER)}</strong> on ${esc(fmtDay(sent.at))} · waiting for changes. You can't change this request until it's resubmitted.</p></section>`
+        : `<section class="obanner obanner--wait" role="status"><p>With <strong>${esc(REVIEWER)}</strong> for review. You can comment, but you can't change it until it comes back to you.</p></section>`;
+    const open = state.fields.filter((f) => !f.accepted && !f.done);
+    const group = view === "update"
+      ? `<h4 class="grp__title">Sent back to you (${back.length})</h4><p class="grp__help">Change the value, or reply with an explanation or proof.</p>
+         <ul class="edit-rows" aria-label="Fields sent back to you">${back.map(reqRowHTML).join("")}</ul>`
+      : view === "rev-wait"
+        ? `<h4 class="grp__title">Sent back (${back.length})</h4><p class="grp__help">Your comments and proof, as ${esc(REQUESTER)} sees them.</p>
+           <ul class="edit-rows" aria-label="Fields sent back">${back.map((f) => roRowHTML(f, threadHTML(f))).join("")}</ul>`
+        : `<h4 class="grp__title">${state.log.stages.length > 1 ? "Back with the reviewer" : "Your request"} (${open.length})</h4>
+           <ul class="edit-rows" aria-label="Changes in review">${open.map((f) => roRowHTML(f, f.cameBack ? threadHTML(f, { lastOnly: true }) : "")).join("")}</ul>`;
+    $("#review-main").innerHTML = `
+      ${banner}
+      <div class="org">
+        <span class="avatar avatar--entity" aria-hidden="true">${esc(dcr.entityInitials)}</span>
+        <span class="org__names"><span class="org__name">${esc(dcr.entityName)}</span></span>
+        <span class="type-badge">${esc(dcr.entityType)}</span>
+        <span class="org__id">DCR ID: ${esc(dcr.dcrId)} · Created by ${esc(REQUESTER)}</span>
+      </div>
+      ${group}
+      ${anyAccepted() ? acceptedGroupHTML(view === "update" ? "These were accepted. To change one, create a new request after this one is approved." : "Applied when the DCR is approved.") : ""}`;
+    renderRail();
   }
   const originHTML = (c) => c.origin === "ai" ? `<p class="cmt__origin">${icon("ai", 12)}AI draft · sent as is</p>`
     : c.origin === "ai-edited" ? `<p class="cmt__origin">${icon("ai", 12)}AI draft · edited by the reviewer</p>` : "";
   function renderRail() {
     $("#rail-title").textContent = `Comments (${state.comments.length})`;
+    const multi = state.log.stages.length > 1;
     $("#rail-list").innerHTML = state.comments.map((c) => {
       const f = c.fieldId && field(c.fieldId);
-      const cls = c.kind === "rejection" || c.kind === "request" ? " cmt--rejection" : "";
+      const cls = c.kind === "rejection" || c.kind === "request" ? " cmt--rejection" : c.kind === "reply" ? " cmt--reply" : "";
+      const what = c.kind === "reply" ? "Reply" : c.kind === "rejection" ? (multi ? "Sent back" : "Rejected") : "Note";
       const link = f
-        ? `<button type="button" class="cmt__field" data-action="goto-row" data-field="${f.id}">Rejected · ${esc(f.label)}</button>`
+        ? `<button type="button" class="cmt__field" data-action="goto-row" data-field="${f.id}">${what} · ${esc(f.label)}</button>`
         : c.kind === "request" ? `<p class="cmt__field">Rejected the request</p>` : "";
       return `
         <li class="cmt${cls}" id="cmt-${c.id}" ${f ? `data-field="${f.id}"` : ""} tabindex="-1">
           <span class="cmt__avatar"><span>${icon("person", 14)}</span></span>
           <div class="cmt__body">
-            <p class="cmt__who">${esc(user.reviewer)}</p>
+            <p class="cmt__who">${esc(c.by || REVIEWER)} <span class="cmt__role">${c.role || "Reviewer"}</span></p>
             <p class="cmt__when">${esc(c.at)}</p>
             ${link}
-            <p class="cmt__text">${esc(c.text)}</p>${originHTML(c)}
+            <p class="cmt__text">${esc(c.text)}</p>${attachHTML(c)}${originHTML(c)}
+            ${c.resolvedIn ? `<p class="cmt__resolved">${icon("done", 14)}Resolved · the value changed</p>` : ""}
           </div>
         </li>`;
     }).join("");
+    $("#composer-attach").innerHTML = $("#comment-form").hidden ? "" : composerHTML();
+    syncComposer();
   }
   let reviewOpener = null, reviewOpenerSel = null;
   function openReview(fallbackSel) {
-    if (state.resolved && !state.viewing) state.viewing = dcr.dcrId; // a decided DCR opens as View DCR
+    if (state.resolved && !state.viewing) state.viewing = dcr.dcrId; // only a closed DCR opens as View DCR
     reviewOpener = document.activeElement;
     reviewOpenerSel = typeof fallbackSel === "string" ? fallbackSel
       : reviewOpener && reviewOpener.dataset && reviewOpener.dataset.action ? `[data-action="${reviewOpener.dataset.action}"]` : null;
     const ch = draftChanges().length;
-    state.draftBanner = !state.viewing && !state.resolved && ch && state.draft.savedAt ? { n: ch, at: state.draft.savedAt } : null;
+    state.draftBanner = !state.viewing && !state.resolved && viewMode() === "review" && state.log.stages.length === 1 && ch && state.draft.savedAt ? { n: ch, at: state.draft.savedAt } : null;
     renderReview();
     review.showModal();
     paintDraftStatus();
@@ -1165,33 +1383,31 @@ ${tallyHTML()}
     resubmitted: { label: "Resubmitted",         cls: "info" },
     approved:    { label: "Approved",            cls: "success" },
     returned:    { label: "Returned to requester", cls: "error" },
+    accepted:    { label: "Accepted",            cls: "success" },
     notapplied:  { label: "Not applied",         cls: "error" },
     added:       { label: "Added by reviewer",   cls: "warning" },
   };
-  const OUTCOME = { approved: "Approved", resubmitted: "Sent for resubmission", rejected: "Rejected" };
+  const OUTCOME = { approved: "Approved", resubmitted: "Sent back", rejected: "Rejected" };
   // History of the DCR reviewed in this prototype, built from what the reviewer did
   function ownHistory() {
-    const r = state.resolved, me = user.reviewer;
-    const decided = { id: "s2", label: OUTCOME[r.kind], by: me, role: "Reviewer", at: r.at };
-    const cm = state.comments.map((c) => ({ id: `o${c.id}`, stage: "s2", field: c.fieldId, by: me, at: c.at, kind: c.kind === "rejection" || c.kind === "request" ? "rejection" : "note", text: c.text, origin: c.origin }));
-    const fields = state.fields.map((f) => {
-      const ids = cm.filter((c) => c.field === f.id).map((c) => c.id);
-      const rejected = f.status === "rejected";
-      const kind = r.kind === "rejected" ? "notapplied" : rejected ? (r.kind === "resubmitted" ? "returned" : "rejected") : f.value !== f.proposed ? "updated" : "approved";
-      const override = (r.overrides || []).includes(f.id) ? (r.warned ? "warned" : true) : false;
-      return { id: f.id, label: f.label, change: f.change, original: f.original, final: kind === "notapplied" || rejected ? f.original : f.value,
-        result: kind === "notapplied" ? "notapplied" : rejected ? "returned" : "applied", reviewerUpdated: kind === "updated", override,
-        steps: [{ stage: "s1", kind: "proposed", value: f.proposed }, { stage: "s2", kind, value: rejected || kind === "notapplied" ? f.proposed : f.value, comments: ids, signal: f.signalAtDecision, override }] };
+    const r = state.resolved, stages = state.log.stages, lastSid = stages[stages.length - 1].id;
+    const cm = state.comments.map((c) => ({ id: `o${c.id}`, stage: c.stage || lastSid, field: c.fieldId, by: c.by || REVIEWER, role: c.role || "Reviewer", at: c.at,
+      kind: c.kind === "rejection" || c.kind === "request" ? "rejection" : c.kind === "reply" ? "reply" : "note", text: c.text, origin: c.origin, attachments: c.attachments, resolvedIn: c.resolvedIn }));
+    const fields = state.fields.filter((f) => !f.done).map((f) => {
+      const steps = [{ stage: "s1", kind: "proposed", value: f.proposed }, ...(state.log.steps[f.id] || [])];
+      const notApplied = r.kind === "rejected";
+      return { id: f.id, label: f.label, change: f.change, original: f.original, final: notApplied ? f.original : f.value,
+        result: notApplied ? "notapplied" : "applied", reviewerUpdated: steps.some((x) => x.kind === "updated"), override: f.override || false, steps };
     });
     const added = [
       ...state.extra.filter((x) => x.value).map((x) => ({ id: x.id, label: field(x.of).label, value: x.value, original: null })),
       ...state.newAttrs.filter(newAttrChanged).map((x) => ({ id: x.id, label: x.attr, value: x.value, original: x.current })),
     ].map((x) => ({ id: x.id, label: x.label, change: "reviewer", original: x.original, final: r.kind === "rejected" ? x.original : x.value,
       result: r.kind === "rejected" ? "notapplied" : "applied", reviewerUpdated: true, steps: [{ stage: "s2", kind: r.kind === "rejected" ? "notapplied" : "added", value: x.value }] }));
+    if (!fields.length && !added.length) return null;
     return { dcrId: dcr.dcrId, entity: { name: dcr.entityName, initials: dcr.entityInitials, type: dcr.entityType, id: dcr.entityId },
       createdBy: dcr.createdBy, createdOn: dcr.createdOn, outcome: r.kind,
-      stages: [{ id: "s1", label: "Submitted", by: dcr.createdBy, role: "Requester", at: dcr.createdOn }, decided],
-      fields: [...fields, ...added], comments: cm };
+      stages: stages.map((x) => ({ ...x })), fields: [...fields, ...added], comments: cm };
   }
   function historyFor(id) {
     if (id === dcr.dcrId) return ownHistory();
@@ -1199,7 +1415,9 @@ ${tallyHTML()}
     return { dcrId: id, entity: { name: profile.entityName, initials: dcr.entityInitials, type: dcr.entityType, id: profile.entityId }, ...h };
   }
   const stageOf = (h, sid) => h.stages.find((x) => x.id === sid);
-  const stageNo = (h, sid) => h.stages.findIndex((x) => x.id === sid) + 1;
+  // Steps are shown by what happened, not by number
+  const stageIcon = (label) => /approved/i.test(label) ? "done" : /reject/i.test(label) ? "close_24" : /back|resubmission/i.test(label) ? "undo" : "send";
+  const stageShort = (label) => /sent back|resubmission/i.test(label) ? "Sent back" : label;
   function cmtBtn(ids, label) {
     if (!ids || !ids.length) return "";
     return `<button type="button" class="hist-cmt" data-action="hist-cmt" data-ids="${ids.join(",")}" aria-label="${ids.length} ${ids.length === 1 ? "comment" : "comments"} ${esc(label)}. Show in Comments">${icon("mode_comment", 16)}<span>${ids.length}</span></button>`;
@@ -1241,11 +1459,11 @@ ${tallyHTML()}
             return `<li class="hist__step hist__step--${k.cls}" id="hstep-${f.id}-${x.stage}">
               <span class="hist__dot" aria-hidden="true"></span>
               <div class="hist__body">
-                <p class="hist__head"><span class="hist__round">Round ${stageNo(h, x.stage)}</span><span class="hist__action">${k.label}</span><span class="hist__who">${esc(st.by)} · ${st.role}</span><span class="hist__when">${esc(st.at)}</span></p>
+                <p class="hist__head"><span class="hist__action">${k.label}</span><span class="hist__who">${esc(st.by)} · ${st.role}</span><span class="hist__when">${esc(st.at)}</span></p>
                 <p class="hist__value"><span class="sr-only">Value: </span>${val}</p>
-                ${x.signal ? `<p class="hist__signal">Signal at decision: ${CONF[x.signal].label}${x.override ? ` · applied by the reviewer${x.override === "warned" ? " after a warning" : ""}` : ""}</p>` : ""}
+                ${x.signal ? `<p class="hist__signal">Signal at decision: ${CONF[x.signal].label}${x.override ? ` · ${st.label === "Sent back for changes" ? "accepted" : "applied"} by the reviewer${x.override === "warned" ? " after a warning" : ""}` : ""}</p>` : ""}
               </div>
-              ${cmtBtn(x.comments, `in round ${stageNo(h, x.stage)} on ${f.label}`)}
+              ${cmtBtn(x.comments, `on ${f.label}, ${k.label.toLowerCase()} ${st.at}`)}
             </li>`; }).join("")}
         </ol>
       </li>`; }).join("");
@@ -1264,13 +1482,13 @@ ${tallyHTML()}
         <p class="tally tally--deleted"><span class="tally__n">${sentBack}</span><span class="tally__l">Sent back</span></p>
         <p class="tally tally--rejected"><span class="tally__n">${h.comments.length}</span><span class="tally__l">Comments</span></p>
       </div>
-      <h3 class="sc__title">Rounds</h3>
-      <ol class="hstages" aria-label="Rounds of this DCR">
+      <h3 class="sc__title">Steps</h3>
+      <ol class="hstages" aria-label="Steps of this DCR, in order">
         ${h.stages.map((st, i) => { const ids = h.comments.filter((c) => c.stage === st.id).map((c) => c.id);
           return `<li class="hstage hstage--${/approved/i.test(st.label) ? "success" : /back|reject|resubmission/i.test(st.label) && st.role === "Reviewer" ? "error" : "info"}">
-            <span class="hstage__n" aria-hidden="true">${i + 1}</span>
-            <div class="hstage__body"><p class="hstage__label"><span class="sr-only">Round ${i + 1}: </span>${esc(st.label)}</p><p class="hstage__meta">${esc(st.by)}</p><p class="hstage__meta">${st.role} · ${esc(st.at)}</p>
-              ${cmtBtn(ids, `in round ${i + 1}`)}</div>
+            <span class="hstage__n" aria-hidden="true">${icon(stageIcon(st.label), 14)}</span>
+            <div class="hstage__body"><p class="hstage__label">${esc(st.label)}</p><p class="hstage__meta">${esc(st.by)}</p><p class="hstage__meta">${st.role} · ${esc(st.at)}</p>
+              ${cmtBtn(ids, `at ${st.label.toLowerCase()}, ${st.at}`)}</div>
           </li>`; }).join("")}
       </ol>
       <div class="hist-head">
@@ -1282,17 +1500,18 @@ ${tallyHTML()}
     // Comments rail: every round's comments, linked back to the field and round
     $("#rail-title").textContent = `Comments (${h.comments.length})`;
     $("#rail-list").innerHTML = h.comments.map((c) => {
-      const f = c.field && h.fields.find((x) => x.id === c.field), n = stageNo(h, c.stage), st = stageOf(h, c.stage);
+      const f = c.field && h.fields.find((x) => x.id === c.field), st = stageOf(h, c.stage);
       const cls = c.kind === "rejection" ? " cmt--rejection" : c.kind === "approval" ? " cmt--approval" : "";
       return `
         <li class="cmt${cls}" id="cmt-${c.id}" tabindex="-1" data-stage="${c.stage}">
           <span class="cmt__avatar"><span>${icon("person", 14)}</span></span>
           <div class="cmt__body">
-            <p class="cmt__who">${esc(c.by)} <span class="cmt__role">${st.role}</span></p>
+            <p class="cmt__who">${esc(c.by)} <span class="cmt__role">${c.role || st.role}</span></p>
             <p class="cmt__when">${esc(c.at)}</p>
-            ${f ? `<button type="button" class="cmt__field cmt__field--hist" data-action="hist-goto" data-field="${f.id}" data-stage="${c.stage}">Round ${n} · ${esc(f.label)}</button>`
-                : `<p class="cmt__field cmt__field--hist">Round ${n} · ${esc(st.label)}</p>`}
-            <p class="cmt__text">${esc(c.text)}</p>${originHTML(c)}
+            ${f ? `<button type="button" class="cmt__field cmt__field--hist" data-action="hist-goto" data-field="${f.id}" data-stage="${c.stage}">${esc(stageShort(st.label))} · ${esc(f.label)}</button>`
+                : `<p class="cmt__field cmt__field--hist">${esc(st.label)}</p>`}
+            <p class="cmt__text">${esc(c.text)}</p>${attachHTML(c)}${originHTML(c)}
+            ${c.resolvedIn ? `<p class="cmt__resolved">${icon("done", 14)}Resolved · the value changed</p>` : ""}
           </div>
         </li>`;
     }).join("");
@@ -1339,10 +1558,11 @@ ${tallyHTML()}
         <li class="cmt cmt--rejection" id="cmt-${c.id}" tabindex="-1">
           <span class="cmt__avatar"><span>${icon("person", 14)}</span></span>
           <div class="cmt__body">
-            <p class="cmt__who">${esc(c.by)} <span class="cmt__role">${st.role}</span></p>
+            <p class="cmt__who">${esc(c.by)} <span class="cmt__role">${c.role || st.role}</span></p>
             <p class="cmt__when">${esc(c.at)}</p>
             <p class="cmt__field">${f ? `Rejected · ${esc(f.label)}` : "Rejected the request"}</p>
-            <p class="cmt__text">${esc(c.text)}</p>${originHTML(c)}
+            <p class="cmt__text">${esc(c.text)}</p>${attachHTML(c)}${originHTML(c)}
+            ${c.resolvedIn ? `<p class="cmt__resolved">${icon("done", 14)}Resolved · the value changed</p>` : ""}
           </div>
         </li>`;
     }).join("");
@@ -1389,7 +1609,8 @@ ${tallyHTML()}
     if (p.kind === "field") {
       const f = field(p.id);
       f.status = "rejected";
-      state.comments.push({ id: ++state.seq, fieldId: f.id, kind: "rejection", text, at: now(), origin: p.origin || "reviewer" });
+      const attachments = state.pendingProof || []; state.pendingProof = null;
+      state.comments.push({ id: ++state.seq, fieldId: f.id, kind: "rejection", text, at: now(), origin: p.origin || "reviewer", attachments });
       renderReview();
       const row = review.querySelector(`.erow[data-id="${f.id}"]`);
       const card = $(`#cmt-${state.seq}`);
@@ -1470,13 +1691,91 @@ ${tallyHTML()}
   });
 
   // ---------- Resolve ----------
+  // ---------- Two-way flow: stages, send back, resubmit ----------
+  // Nothing is applied until the DCR is approved. A send-back accepts the fields that weren't rejected;
+  // they wait, locked, and are applied with everything else at the final Approve (approval is at DCR level).
+  function closeStage(label, role, by) {
+    const id = `s${state.log.stages.length + 1}`;
+    state.log.stages.push({ id, label, by, role, at: now() });
+    state.comments.forEach((c) => { if (!c.stage) c.stage = id; });
+    return id;
+  }
+  const pushStep = (f, step) => (state.log.steps[f.id] = state.log.steps[f.id] || []).push(step);
+  const lastValue = (f) => { const st = state.log.steps[f.id]; return st && st.length ? st[st.length - 1].value : f.proposed; };
+  const stepComments = (fid, sid) => state.comments.filter((c) => c.fieldId === fid && c.stage === sid).map((c) => `o${c.id}`);
+  function overrideList() {
+    return state.fields.filter((f) => !f.done && !f.accepted && f.status !== "rejected" && f.confidence === "review").map((f) => f.id);
+  }
+  function sendBack() {
+    const ov = overrideList(), warned = !!state.warned && ov.length > 0;
+    clearTimeout(saveTimer); saveTimer = null; store.clear(); state.draft = { savedAt: null, sig: "", status: "idle" };
+    const sid = closeStage("Sent back for changes", "Reviewer", REVIEWER);
+    let back = 0, acc = 0;
+    state.fields.forEach((f) => {
+      if (f.done || f.accepted) return;
+      if (f.status === "rejected") {
+        back++; Object.assign(f, { returned: true, sentValue: f.value, cameBack: null });
+        pushStep(f, { stage: sid, kind: "rejected", value: f.value, comments: stepComments(f.id, sid), signal: f.confidence });
+      } else {
+        acc++;
+        const o = ov.includes(f.id) ? (warned ? "warned" : true) : false;
+        pushStep(f, { stage: sid, kind: f.value !== lastValue(f) ? "updated" : "accepted", value: f.value, comments: stepComments(f.id, sid), signal: f.confidence, override: o });
+        Object.assign(f, { accepted: true, cameBack: null }); if (o) f.override = o;
+      }
+    });
+    state.extra.forEach((x) => { if (x.value) x.accepted = true; });
+    state.newAttrs.forEach((x) => { if (newAttrChanged(x)) x.accepted = true; });
+    Object.assign(state, { phase: "sentback", warned: false, rejecting: null, drafts: {}, draftMeta: {}, dcrInInbox: false, flagAt: null });
+    state.selected.delete(0);
+    reviewOpener = reviewOpenerSel = null;
+    closeReview(); closePanel({ focus: false }); renderInbox(); renderWorkflow();
+    const fl = (n) => `${n} ${n === 1 ? "field" : "fields"}`;
+    flashToast("DCR sent back", `${dcr.entityName} · ${fl(back)} sent back to ${REQUESTER} with your comments · ${acc} accepted`, "resubmitted");
+  }
+  const answerOf = (f) => f.value !== f.sentValue ? "changed"
+    : state.comments.some((c) => c.fieldId === f.id && !c.stage && c.kind === "reply") ? "replied" : null;
+  const returnedFields = () => state.fields.filter((f) => f.returned);
+  function resubmitAsRequester(btn) {
+    const open = returnedFields().filter((f) => !answerOf(f));
+    if (open.length) { showActionsNote(btn, `Answer ${open.length === 1 ? `${open[0].label}` : `${open.length} more fields`} first: change the value or reply.`); return; }
+    const sid = closeStage("Resubmitted", "Requester", REQUESTER);
+    returnedFields().forEach((f) => {
+      pushStep(f, { stage: sid, kind: "resubmitted", value: f.value, comments: stepComments(f.id, sid) });
+      Object.assign(f, { cameBack: f.value !== f.sentValue ? "changed" : "replied", cameBackStage: sid, resubValue: f.value, returned: false, status: "pending", whyOpen: false });
+      recheck(f, { immediate: true }); // checked again: an earlier High never carries over
+    });
+    // a comment on a field whose value then changed is resolved in that round
+    state.comments.forEach((c) => {
+      const f = c.fieldId && field(c.fieldId);
+      if (f && c.kind === "rejection" && !c.resolvedIn && f.cameBackStage === sid && f.cameBack === "changed") c.resolvedIn = sid;
+    });
+    Object.assign(state, { phase: "review", replying: null, replyDrafts: {}, dcrInInbox: true });
+    reviewOpener = reviewOpenerSel = null;
+    closeReview(); renderInbox(); renderWorkflow();
+    flashToast("DCR resubmitted", `Resubmitted to ${REVIEWER}`, "approved");
+  }
+  function flashToast(title, text, kind) {
+    $("#toast-title").textContent = title; $("#toast-text").textContent = text;
+    toast.className = `toast toast--${kind}`; $("#toast-view").hidden = true; toast.hidden = false;
+    announce(`${title}. ${text}`);
+  }
   function resolve(kind) {
+    if (kind === "resubmitted") { sendBack(); return; }
     const t = tally();
     const added = state.extra.filter((x) => x.value).length + state.newAttrs.filter(newAttrChanged).length; // the reviewer's own additions
     clearTimeout(saveTimer); saveTimer = null; store.clear(); state.draft = { savedAt: null, sig: "", status: "idle" };
     state.fields.forEach((f) => { f.signalAtDecision = f.confidence; });
-    const overrides = kind === "rejected" ? [] : state.fields.filter((f) => !f.done && f.status !== "rejected" && f.confidence === "review").map((f) => f.id);
-    state.resolved = { kind, applied: state.fields.filter((f) => !f.done).length - t.rejected + added, rejected: t.rejected, at: now(), overrides, warned: !!state.warned && overrides.length > 0 };
+    const overrides = kind === "rejected" ? [] : overrideList();
+    const warned = !!state.warned && overrides.length > 0;
+    const sid = closeStage(OUTCOME[kind], "Reviewer", REVIEWER);
+    state.fields.forEach((f) => {
+      if (f.done) return;
+      const o = overrides.includes(f.id) ? (warned ? "warned" : true) : false; if (o) f.override = o;
+      pushStep(f, kind === "rejected"
+        ? { stage: sid, kind: "notapplied", value: f.value, comments: stepComments(f.id, sid) }
+        : { stage: sid, kind: f.value !== lastValue(f) ? "updated" : "approved", value: f.value, comments: stepComments(f.id, sid), signal: f.accepted ? undefined : f.confidence, override: o });
+    });
+    state.resolved = { kind, applied: state.fields.filter((f) => !f.done).length - t.rejected + added, rejected: t.rejected, at: now(), overrides, warned };
     reviewOpener = reviewOpenerSel = null; // focus goes to the snack bar, not back to the opener
     state.dcrInInbox = false;
     state.selected.delete(0);
@@ -2099,12 +2398,34 @@ ${tallyHTML()}
 
   // Workflow panel: the DCR waiting for this reviewer, then requests already reviewed
   const wf = $("#wf-panel");
-  const RESOLVED_LABEL = { approved: "Approved", resubmitted: "Sent for resubmission", rejected: "Rejected" };
-  function reqAttrs(id, by, on, step) {
+  const RESOLVED_LABEL = { approved: "Approved", resubmitted: "Sent back", rejected: "Rejected" };
+  function reqAttrs(id, by, on, step, waiting) {
     return `<p class="req__attrs">
       <span><span class="req__k">DCR ID:</span>${esc(id)}</span>
       <span><span class="req__k">Created by:</span>${esc(by)} <span class="req__k">on</span>${esc(on)}</span>
-      <span><span class="req__k">Step:</span>${esc(step)}</span></p>`;
+      <span><span class="req__k">Step:</span>${esc(step)}</span>${waiting ? `
+      <span class="req__waiting"><span class="req__k">Waiting on:</span>${esc(waiting)}</span>` : ""}</p>`;
+  }
+  // Status of an open DCR: one word (In review / Sent back / Resubmitted), shown as text like Approved and Rejected.
+  // Who acts next goes in the "Waiting on" line, not in the status.
+  function openStatus() {
+    if (state.phase === "sentback") return { kind: "sentback", label: "Sent back", icon: "undo" };
+    return state.log.stages.length > 1 ? { kind: "resubmitted", label: "Resubmitted", icon: "send" } : { kind: "inreview", label: "In review", icon: "review_dcr" };
+  }
+  function waitingOn() {
+    const back = returnedFields().length;
+    if (state.phase === "sentback") return persona === "requester" ? `you · ${back} ${back === 1 ? "field" : "fields"} to answer` : REQUESTER;
+    return persona === "requester" ? REVIEWER : "you";
+  }
+  const statusHTML = (st) => `<span class="req__status req__status--${st.kind}" role="status"><span class="sr-only">Status: </span><span data-icon="${st.icon}" data-size="18" aria-hidden="true"></span>${st.label}</span>`;
+  function wfOpenActions() {
+    const st = statusHTML(openStatus());
+    if (persona === "requester" && state.phase === "sentback") return `${st}
+      <button type="button" class="btn btn--text" data-action="wf-review" aria-haspopup="dialog"><span data-icon="review_dcr" data-size="18"></span>Update DCR</button>`;
+    if (persona === "requester") return `${st}
+      <button type="button" class="btn btn--text" data-action="wf-review" aria-haspopup="dialog"><span data-icon="visibility" data-size="18"></span>Open DCR</button>`;
+    return `${st}
+      <button type="button" class="btn btn--text" data-action="wf-review" aria-haspopup="dialog"><span data-icon="review_dcr" data-size="18"></span>Review DCR</button>`;
   }
   function renderWorkflow() {
     if (dp) dpClose();
@@ -2127,7 +2448,7 @@ ${tallyHTML()}
             ${window.ICON_TASK_DCR}
             <div class="req__main">
               <h3 class="req__title">Data Change Request Review${r ? "" : `<span class="sr-only"> · waiting for your review, ${f.priority.toLowerCase()} priority</span>`}</h3>
-              ${reqAttrs(dcr.dcrId, o.createdBy, o.createdOn, o.step)}
+              ${reqAttrs(dcr.dcrId, o.createdBy, o.createdOn, o.step, r ? null : waitingOn())}
               ${matchLine(dcr.dcrId)}
             </div>
             <div class="req__meta">
@@ -2137,10 +2458,12 @@ ${tallyHTML()}
             </div>
           </div>
           <div class="req__actions">
-            ${r
+            ${!r && (state.phase === "sentback" || persona === "requester") ? wfOpenActions()
+              : r
               ? `<span class="req__status req__status--${r.kind}"><span data-icon="${r.kind === "approved" ? "done" : r.kind === "rejected" ? "close_24" : "send"}" data-size="18" aria-hidden="true"></span>${RESOLVED_LABEL[r.kind]}</span>
                  <button type="button" class="btn btn--text" data-action="wf-view" aria-haspopup="dialog"><span data-icon="visibility" data-size="18"></span>View DCR</button>`
-              : `<a href="#inbox" class="btn btn--text" data-action="wf-inbox"><span data-icon="open_in_new" data-size="18"></span>Open in Inbox<span class="sr-only">: DCR ${esc(dcr.dcrId)}</span></a>
+              : `${statusHTML(openStatus())}
+                 <a href="#inbox" class="btn btn--text" data-action="wf-inbox"><span data-icon="open_in_new" data-size="18"></span>Open in Inbox<span class="sr-only">: DCR ${esc(dcr.dcrId)}</span></a>
                  ${state.draft.savedAt ? `<span class="draft-tag">Draft · ${draftChanges().length} ${draftChanges().length === 1 ? "decision" : "decisions"}</span>` : ""}
                  <button type="button" class="btn btn--text" data-action="wf-review" aria-haspopup="dialog"><span data-icon="review_dcr" data-size="18"></span>Review DCR</button>`}
           </div>
@@ -2377,14 +2700,38 @@ ${tallyHTML()}
         break;
       }
       case "reject-field": openReason(id); break;
-      case "reason-cancel": cancelReason(id); break;
+      case "reason-cancel": askCancelReason(id); break;
       case "reason-submit": submitReason(id); break;
+      case "acc-toggle": state.accOpen = !state.accOpen; renderReview(); review.querySelector('[data-action="acc-toggle"]')?.focus(); break;
+      case "req-resubmit": resubmitAsRequester(btn); break;
+      case "reply-open": state.replying = id; renderReview(); $(`#reply-input-${id}`)?.focus(); break;
+      case "reply-cancel": askCancelReply(); break;
+      case "reply-send": {
+        const fid = state.replying, text = (state.replyDrafts[fid] || "").trim(); if (!text) break;
+        state.comments.push({ id: ++state.seq, fieldId: fid, kind: "reply", text, at: now(), by: REQUESTER, role: "Requester", attachments: state.proof[`r-${fid}`] || [] });
+        delete state.proof[`r-${fid}`]; delete state.replyDrafts[fid]; state.replying = null; renderReview();
+        review.querySelector(`.erow[data-id="${fid}"] [data-action="reply-open"]`)?.focus();
+        announce(`Reply added to ${field(fid).label}. ${returnedFields().filter((f) => answerOf(f)).length} of ${returnedFields().length} answered.`); break;
+      }
+      case "req-keep": { const f = field(id); f.value = f.value == null ? f.original : null; renderReview(); review.querySelector(`.erow[data-id="${id}"] [data-action="req-keep"]`)?.focus(); break; }
+      case "req-undo": { const f = field(id); f.value = f.sentValue; recheck(f, { immediate: true }); renderReview(); $(`#val-${id}`)?.focus(); break; }
+      case "proof-file": $(`#proof-file-${proofKey(btn)}`)?.click(); break;
+      case "proof-link": { const k = proofKey(btn); state.addingLink = state.addingLink === k ? null : k; state.linkDraft = ""; state.proofErr = null; renderReview();
+        (state.addingLink ? $(`#proof-url-${k}`) : proofBtn(k, "proof-link"))?.focus(); break; }
+      case "proof-link-cancel": { const k = proofKey(btn); state.addingLink = null; state.proofErr = null; renderReview(); proofBtn(k, "proof-link")?.focus(); break; }
+      case "proof-link-add": addProofLink(proofKey(btn)); break;
+      case "proof-remove": {
+        const k = proofKey(btn), list = state.proof[k] || [], [gone] = list.splice(+btn.dataset.i, 1);
+        renderReview(); proofBtn(k, "proof-file")?.focus();
+        announce(`${gone.name} removed.`); break;
+      }
       case "reason-chip": case "reason-regen": case "reason-clear": {
         const act = btn.dataset.action, f = field(state.rejecting); if (!f) break;
         const m = state.draftMeta[f.id] || (state.draftMeta[f.id] = { ai: false, chip: null });
         if (act === "reason-clear") { state.drafts[f.id] = ""; m.ai = false; m.chip = null; }
         else {
           if (act === "reason-chip") m.chip = btn.dataset.chip;
+          else if (!m.chip && evidenceOf(f)) m.chip = evidenceOf(f).kind; // restoring after Clear brings back the evidence's chip
           const text = draftReason(f, m.chip);
           state.drafts[f.id] = text;
           // A draft built on evidence is the AI's; a chip on a High confidence field is the reviewer's own pick
@@ -2392,7 +2739,7 @@ ${tallyHTML()}
         }
         renderReview();
         const ta = $(`#reason-input-${f.id}`); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
-        announce(act === "reason-clear" ? "Reason cleared." : `${m.ai ? "AI draft" : "Reason"} updated: ${state.drafts[f.id]}`);
+        announce(act === "reason-clear" ? "Reason cleared." : act === "reason-regen" ? `AI draft restored: ${state.drafts[f.id]}` : `${m.ai ? "AI draft" : "Reason"} updated: ${state.drafts[f.id]}`);
         break;
       }
       case "unreject": askUnreject(id); break;
@@ -2434,7 +2781,7 @@ ${tallyHTML()}
         break;
       }
       case "revert": {
-        const f = field(id); f.value = f.proposed; recheck(f); renderReview();
+        const f = field(id); f.value = baseOf(f); recheck(f); renderReview();
         $(`#val-${id}`)?.focus(); announce(`${f.label} reverted to the requester's value.`);
         break;
       }
@@ -2511,7 +2858,7 @@ ${tallyHTML()}
           break;
         }
         const kind = btn.dataset.action === "approve" ? "approved" : "resubmitted";
-        const risky = state.fields.filter((f) => !f.done && f.status !== "rejected" && f.confidence === "review");
+        const risky = state.fields.filter((f) => !f.done && !f.accepted && f.status !== "rejected" && f.confidence === "review");
         if (!risky.length) { submitDecision(kind); break; }
         confirmOverride(risky, kind, btn);
         break;
@@ -2526,10 +2873,12 @@ ${tallyHTML()}
   // Stage 1: applying a change whose signal says Needs review asks once, naming the field and its reason.
   // Only Needs review triggers it (No signal has no evidence against the change), so it stays rare.
   async function confirmOverride(risky, kind, btn) {
-    const one = risky.length === 1, verb = kind === "approved" ? "Approve" : "Resubmit";
+    const one = risky.length === 1, verb = kind === "approved" ? "Approve" : "Send back";
     const ok = await confirmDialog({
       title: one ? `${risky[0].label} still needs review` : `${risky.length} changes still need review`,
-      text: `${verb === "Approve" ? "Approving" : "Resubmitting"} applies ${one ? "it as it is" : "them as they are"}. Check ${one ? "it" : "them"} first, or ${verb.toLowerCase()} anyway.`,
+      text: kind === "approved"
+        ? `Approving applies ${one ? "it as it is" : "them as they are"}. Check ${one ? "it" : "them"} first, or approve anyway.`
+        : `Sending back accepts ${one ? "it as it is" : "them as they are"}; accepted changes are applied when the DCR is approved. Check ${one ? "it" : "them"} first, or send back anyway.`,
       list: risky.map((f) => `<strong>${esc(f.label)}</strong> · ${f.value == null ? "Removed" : esc(f.value)}: ${esc((f.reasons.find((r) => r.kind === "against") || f.reasons[0]).text)}`),
       cancel: `Go to ${risky[0].label}`, ok: `${verb} anyway`,
     });
@@ -2574,6 +2923,43 @@ ${tallyHTML()}
     if (old) old.outerHTML = msgHTML(it.id, r);
     r && r.level === "error" ? el.setAttribute("aria-invalid", "true") : el.removeAttribute("aria-invalid");
   });
+  const proofKey = (el) => el.closest("[data-proof-for]")?.dataset.proofFor;
+  // The main box's controls live in the + menu, so focus goes back to its text instead
+  const proofBtn = (k, act) => k === "main" ? $("#comment-input") : review.querySelector(`[data-proof-for="${k}"] [data-action="${act}"]`);
+  function addProofLink(fid) {
+    const el = $(`#proof-url-${fid}`), raw = (el?.value || "").trim();
+    let ok = false; try { const u = new URL(raw); ok = /^https?:$/.test(u.protocol) && u.hostname.includes("."); } catch (e) { ok = false; }
+    if (!ok) { state.linkDraft = raw; state.proofErr = { id: fid, text: "Enter a full link, starting with https://" }; renderReview(); $(`#proof-url-${fid}`)?.focus(); return; }
+    (state.proof[fid] = state.proof[fid] || []).push({ kind: "link", name: hostOf(raw), url: raw });
+    state.addingLink = null; state.linkDraft = ""; state.proofErr = null; renderReview();
+    proofBtn(fid, "proof-link")?.focus();
+    announce(`Link to ${hostOf(raw)} added.`);
+  }
+  review.addEventListener("change", (e) => {
+    const inp = e.target.closest && e.target.closest("input[data-proof-file]"); if (!inp) return;
+    const fid = inp.dataset.proofFile, file = inp.files && inp.files[0]; inp.value = "";
+    if (!file) return;
+    if (!PROOF_TYPES.test(file.name)) {
+      state.proofErr = { id: fid, text: `${file.name} can't be attached. Use a PDF, PNG, JPG or DOCX.` };
+    } else if (file.size > PROOF_MAX) {
+      state.proofErr = { id: fid, text: `${file.name} is ${fileSize(file.size)}. Files must be 10 MB or less.` };
+    } else {
+      (state.proof[fid] = state.proof[fid] || []).push({ kind: "file", name: file.name, size: file.size, url: URL.createObjectURL(file) });
+      state.proofErr = null; announce(`${file.name} attached.`);
+    }
+    renderReview(); proofBtn(fid, "proof-file")?.focus();
+  });
+  review.addEventListener("input", (e) => {
+    const t = e.target.closest && e.target.closest("textarea[data-reply]"); if (!t) return;
+    state.replyDrafts[t.dataset.reply] = t.value;
+    const b = review.querySelector('[data-action="reply-send"]'); if (b) b.disabled = !t.value.trim();
+  });
+  review.addEventListener("keydown", (e) => {
+    const u = e.target.closest && e.target.closest(".proof-edit__url"); if (!u) return;
+    const k = proofKey(u);
+    if (e.key === "Enter") { e.preventDefault(); addProofLink(k); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); state.addingLink = null; state.proofErr = null; renderReview(); proofBtn(k, "proof-link")?.focus(); }
+  });
   // R14: inline rejection reason box
   review.addEventListener("input", (e) => {
     const ta = e.target.closest("textarea[data-reason]"); if (!ta) return;
@@ -2587,18 +2973,53 @@ ${tallyHTML()}
       if (ta.value === m.generated) top.insertAdjacentHTML("beforeend", `<span class="reason__tag">${icon("ai", 12)}AI draft</span>`);
       else if (ta.value.trim()) top.insertAdjacentHTML("beforeend", `<span class="reason__tag reason__tag--edited">Edited</span>`);
     }
+    const rb = box.querySelector('[data-action="reason-regen"]'); if (rb) rb.hidden = ta.value === aiDraftOf(field(ta.dataset.reason));
     const c = box.querySelector(".reason__count"); c.hidden = n < 900; c.textContent = `${n} / 1,000`;
   });
   review.addEventListener("keydown", (e) => {
     const ta = e.target.closest && e.target.closest("textarea[data-reason]"); if (!ta) return;
-    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancelReason(ta.dataset.reason); }
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); askCancelReason(ta.dataset.reason); }
     else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submitReason(ta.dataset.reason); }
   });
+  // Esc anywhere else in an open reason box (Attach file, Add link, chips, buttons) cancels the reason, not the whole dialog
+  review.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || e.defaultPrevented || !e.target.closest) return;
+    if (state.rejecting && e.target.closest(`#reason-${state.rejecting}`)) { e.preventDefault(); e.stopPropagation(); askCancelReason(state.rejecting); }
+    else if (state.replying && e.target.closest(`#reply-${state.replying}`)) { e.preventDefault(); e.stopPropagation(); askCancelReply(); }
+  });
+  // Esc with focus outside the box while a reason or reply is open: keep the dialog, cancel the box
+  review.addEventListener("cancel", (e) => {
+    if (state.resolved) return;
+    if (state.rejecting) { e.preventDefault(); askCancelReason(state.rejecting); }
+    else if (state.replying) { e.preventDefault(); askCancelReply(); }
+  });
   $("#close-review").addEventListener("click", closeReview);
+  // + menu in the main comment box: Attach file / Add link
+  const cMenu = $("#composer-menu"), cPlus = $("#composer-plus");
+  const cItems = () => [...cMenu.querySelectorAll(".composer__item")];
+  function composerMenu(open, focusPlus) {
+    cMenu.hidden = !open; cPlus.setAttribute("aria-expanded", String(open));
+    if (open) cItems()[0].focus(); else if (focusPlus) cPlus.focus();
+  }
+  cPlus.addEventListener("click", () => composerMenu(cMenu.hidden));
+  cMenu.addEventListener("click", (e) => { if (e.target.closest(".composer__item")) composerMenu(false); });
+  cMenu.addEventListener("keydown", (e) => {
+    const items = cItems(), i = items.indexOf(document.activeElement);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus(); }
+    else if (e.key === "Home" || e.key === "End") { e.preventDefault(); items[e.key === "Home" ? 0 : items.length - 1].focus(); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); composerMenu(false, true); }
+    else if (e.key === "Tab") composerMenu(false);
+  });
+  document.addEventListener("click", (e) => { if (!cMenu.hidden && !e.target.closest(".composer__add")) composerMenu(false); });
+  $("#comment-input").addEventListener("input", syncComposer);
+  $("#comment-input").addEventListener("keydown", (e) => { // Enter sends, Shift+Enter adds a line
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (e.target.value.trim()) $("#comment-form").requestSubmit(); }
+  });
   $("#comment-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const text = $("#comment-input").value.trim(); if (!text) return;
-    state.comments.push({ id: ++state.seq, fieldId: null, kind: "note", text, at: now() });
+    const attachments = state.proof.main || []; delete state.proof.main; state.addingLink = null; state.proofErr = null;
+    state.comments.push({ id: ++state.seq, fieldId: null, kind: "note", text, at: now(), by: me(), role: myRole(), attachments });
     $("#comment-input").value = ""; renderRail(); announce("Comment posted.");
   });
 
@@ -2651,6 +3072,12 @@ ${tallyHTML()}
       $(reviewTrigger()).focus(); openReview(reviewTrigger());
     },
   };
+  $("#persona").addEventListener("change", (e) => {
+    persona = e.target.value;
+    if (review.open) closeReview();
+    renderWorkflow(); renderInbox();
+    announce(persona === "requester" ? `Viewing as the requester, ${REQUESTER}.` : `Viewing as the reviewer, ${REVIEWER}.`);
+  });
   $("#compare").addEventListener("change", (e) => {
     display = e.target.value;
     if (review.open && !state.viewing) renderReview();

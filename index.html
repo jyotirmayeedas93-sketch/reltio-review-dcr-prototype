@@ -252,10 +252,23 @@
         <h3 class="rail__title" id="rail-title">Comments (0)</h3>
         <ol class="rail__list" id="rail-list"></ol>
         <p class="rail__closed" id="rail-closed" hidden>This DCR is closed. Comments are kept as its history.</p>
-        <form class="rail__input" id="comment-form">
-          <label class="sr-only" for="comment-input">Write a comment</label>
-          <input type="text" id="comment-input" placeholder="Write a comment" autocomplete="off">
-          <button type="submit" class="send-btn" aria-label="Post comment"><span data-icon="send" data-size="14"></span></button>
+        <!-- One comment box: proof (file or link) is added inside it, through +, and always travels with the comment's text -->
+        <form class="composer" id="comment-form" data-proof-for="main">
+          <div class="composer__attach" id="composer-attach"></div>
+          <div class="composer__row">
+            <div class="composer__add">
+              <button type="button" class="composer__plus" id="composer-plus" aria-label="Add proof" aria-haspopup="menu" aria-expanded="false" aria-controls="composer-menu"><span data-icon="add" data-size="20"></span></button>
+              <div class="composer__menu" id="composer-menu" role="menu" aria-label="Add proof" hidden>
+                <button type="button" role="menuitem" class="composer__item" data-action="proof-file" tabindex="-1"><span data-icon="attach_file" data-size="18"></span><span><span class="composer__item-t">Attach file</span><span class="composer__item-s">PDF, PNG, JPG or DOCX, up to 10 MB</span></span></button>
+                <button type="button" role="menuitem" class="composer__item" data-action="proof-link" tabindex="-1"><span data-icon="link" data-size="18"></span><span><span class="composer__item-t">Add link</span><span class="composer__item-s">A full link, starting with https://</span></span></button>
+              </div>
+              <input type="file" class="sr-only" id="proof-file-main" data-proof-file="main" accept=".pdf,.png,.jpg,.jpeg,.docx" tabindex="-1" aria-hidden="true">
+            </div>
+            <label class="sr-only" for="comment-input">Write a comment</label>
+            <textarea id="comment-input" rows="1" placeholder="Write a comment" aria-describedby="composer-hint"></textarea>
+            <button type="submit" class="send-btn" id="comment-send" aria-label="Post comment" disabled><span data-icon="send" data-size="14"></span></button>
+          </div>
+          <p class="composer__hint" id="composer-hint"></p>
         </form>
       </section>
     </div>
@@ -329,6 +342,12 @@
     <span>Prototype · demo data</span>
     <a class="link-btn" id="switch-view" href="#inbox">Open Inbox</a>
     <button type="button" class="link-btn" id="reset-demo">Reset demo</button>
+    <label class="proto-sim"><span class="sr-only">View the prototype as</span>
+      <select id="persona">
+        <option value="reviewer">View as: Reviewer</option>
+        <option value="requester">View as: Requester</option>
+      </select>
+    </label>
     <label class="proto-sim"><span class="sr-only">Compare confidence display options</span>
       <select id="compare">
         <option value="label">Confidence: label + why</option>

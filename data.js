@@ -252,7 +252,10 @@ window.DEMO = {
         { id: "c3", stage: "s2", field: "address", by: "alexander.kirsanov", at: "25/11/2024 02:42 PM", kind: "note",
           text: "Changed \u201cP.O. Box 760\u201d to the USPS standard \u201cPO Box 760\u201d. No action needed." },
         { id: "c2", stage: "s3", field: "phone",   by: "anita.raghavan",     at: "26/11/2024 10:05 AM", kind: "reply",
-          text: "Confirmed with the club office: (327) 938-6007 is their main business line. Source: ZoomInfo, verified 26/11." },
+          text: "Confirmed with the club office: (327) 938-6007 is their main business line. Source: ZoomInfo, verified 26/11.",
+          // Proof the requester attached when resubmitting (demo files: nothing is uploaded anywhere)
+          attachments: [{ kind: "link", name: "ZoomInfo company record", url: "https://www.zoominfo.com/" },
+                        { kind: "file", name: "club-office-confirmation.pdf", size: 184320 }] },
         { id: "c4", stage: "s4", field: null,      by: "alexander.kirsanov", at: "27/11/2024 11:30 AM", kind: "approval",
           text: "Phone verified against ZoomInfo. Approving all three changes." },
       ],
